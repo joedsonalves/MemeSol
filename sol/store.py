@@ -130,7 +130,8 @@ CREATE TABLE IF NOT EXISTS positions (
     signal_at       INTEGER,                      -- when the target traded
     qty             REAL NOT NULL DEFAULT 0,
     entry_price     REAL NOT NULL DEFAULT 0,
-    entry_cost_usd  REAL NOT NULL DEFAULT 0,
+    entry_cost_usd  REAL NOT NULL DEFAULT 0,   -- basis of what is STILL held
+    initial_cost_usd REAL NOT NULL DEFAULT 0,  -- what this buy spent; never changes
     opened_at       INTEGER NOT NULL,
     state           TEXT NOT NULL DEFAULT 'open', -- open / trailing / closed
     peak_price      REAL NOT NULL DEFAULT 0,      -- tracked once trailing is armed
@@ -206,6 +207,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
 
 
@@ -230,6 +232,28 @@ def insert(conn: sqlite3.Connection, table: str, data: dict) -> int:
 def update(conn: sqlite3.Connection, table: str, data: dict, where: str, args: Iterable[Any]) -> None:
     sets = ", ".join(f"{k} = ?" for k in data)
     conn.execute(f"UPDATE {table} SET {sets} WHERE {where}", [*data.values(), *args])
+
+
+#: Columns added after the first schema shipped. sqlite has no "ADD COLUMN IF
+#: NOT EXISTS", and a migration that fails on a fresh database is worse than
+#: none, so each one is attempted and its "duplicate column" refusal ignored.
+MIGRATIONS = (
+    ("positions", "initial_cost_usd", "REAL NOT NULL DEFAULT 0"),
+)
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in MIGRATIONS:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        except sqlite3.OperationalError:
+            continue        # already there
+    # Backfill the spend of positions opened before the column existed. Their
+    # entry cost has only shrunk, so it is a floor, not a guess.
+    conn.execute(
+        "UPDATE positions SET initial_cost_usd = entry_cost_usd + proceeds_usd "
+        "WHERE initial_cost_usd = 0"
+    )
 
 
 def beat(conn: sqlite3.Connection, error: str = "") -> None:
