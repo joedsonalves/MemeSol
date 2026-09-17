@@ -1,0 +1,198 @@
+"""The cycle, ordered by perishability.
+
+    exits  ->  triggers  ->  targets
+
+Exits run first, every time. An exit that is late costs the difference between
+a peak and a fall; a trigger that is late costs one trade I can skip; a
+holdings snapshot that is a minute stale costs nothing at all. When the rate
+limit forces something to be dropped, it is dropped from the bottom.
+
+The loop is deliberately dumb: it does one thing at a time, records what
+happened, and never lets one target's failure stop the other. A cycle that dies
+silently is a bot that stops trading without telling me, which is why every
+exception ends up in the heartbeat the dashboard reads.
+
+    python -m sol.runner --once
+    python -m sol.runner --loop
+"""
+
+from __future__ import annotations
+
+import argparse
+import sqlite3
+import sys
+import time
+from typing import Any
+
+from . import budget, config, exits, gmgn, mirror, positions, settings, store, trade, wallets
+from .errors import MemeSolError, RateLimited
+
+#: When each kind of read last happened, per target, in-process. Kept out of
+#: the database because it is scheduling, not history.
+_last: dict[tuple[str, str], float] = {}
+
+
+def log(message: str) -> None:
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"{stamp}  {message}"
+    print(line, flush=True)
+    try:
+        with config.LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass        # logging must never be the reason a cycle dies
+
+
+def price_positions(conn: sqlite3.Connection) -> int:
+    """Re-price open positions. A price that cannot be read is left alone."""
+    priced = 0
+    for position in positions.open_positions(conn):
+        try:
+            positions.set_price(conn, position["id"], gmgn.price_of(position["token_address"]))
+            priced += 1
+        except RateLimited:
+            raise
+        except MemeSolError:
+            continue    # stale beats zero; the engine holds on a missing price
+    return priced
+
+
+def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """Apply the exit engine to every open position."""
+    done: list[str] = []
+    for row in positions.open_positions(conn):
+        marked = positions.mark(conn, row)
+        decision = exits.decide(marked, s)
+        if not decision:
+            continue
+        if decision.action == exits.ARM:
+            positions.arm_trailing(conn, row["id"], decision.price, decision.detail)
+            done.append(f"#{row['id']} {row['symbol']} armed: {decision.detail}")
+        elif decision.action == exits.PEAK:
+            positions.raise_peak(conn, row["id"], decision.price)
+        elif decision.action == exits.SELL:
+            try:
+                trade.sell(conn, row["id"], s, reason=decision.reason, price=decision.price)
+                done.append(f"#{row['id']} {row['symbol']} sold on {decision.reason}: "
+                            f"{decision.detail}")
+            except MemeSolError as exc:
+                log(f"  ! could not sell #{row['id']}: {exc}")
+    return done
+
+
+def run_triggers(conn: sqlite3.Connection, s: Any) -> list[str]:
+    opened: list[str] = []
+    for trigger in mirror.scan(conn, s):
+        position_id = trade.buy(conn, trigger, s)
+        if position_id:
+            mode = "paper" if not trade.live_allowed(s)[0] else "live"
+            opened.append(f"#{position_id} {trigger.symbol or trigger.token_address[:6]} "
+                          f"${trigger.ticket_usd:.0f} ({mode}) from {trigger.address[:6]}")
+    return opened
+
+
+def _due(address: str, kind: str, every: float, now: float, force: bool) -> bool:
+    return force or (now - _last.get((address, kind), 0.0) >= every)
+
+
+def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[str]:
+    """Re-read each active target, each kind of read on its own cadence.
+
+    Activity is the read that decides how late I am to a trade, so it runs
+    often. Holdings are slower, and profitability slower still - it moves over
+    days and it is the most expensive call I make.
+    """
+    from . import tracker
+
+    read: list[str] = []
+    now = time.time()
+    for target in wallets.active_targets(conn):
+        address = target["address"]
+        want = {
+            "do_activity": _due(address, "activity", s.poll_sec, now, force),
+            "do_holdings": _due(address, "holdings", s.holdings_poll_sec, now, force),
+            "do_stats": _due(address, "stats", s.stats_poll_sec, now, force),
+        }
+        if not any(want.values()):
+            continue
+        try:
+            result = tracker.poll(conn, address, **want)
+        except RateLimited:
+            raise
+        except MemeSolError as exc:
+            log(f"  ! could not read {address[:6]}: {exc}")
+            continue
+        for kind, wanted in want.items():
+            if wanted:
+                _last[(address, kind.removeprefix("do_"))] = now
+        parts = []
+        if want["do_activity"]:
+            parts.append(f"{result['new_activity']} new")
+        if want["do_holdings"]:
+            parts.append(f"{result['tokens']} tokens")
+        if want["do_stats"]:
+            parts.append("stats")
+        read.append(f"{target['label'] or address[:6]}: {', '.join(parts)}")
+    return read
+
+
+def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
+    s = settings.load(conn)
+    error = ""
+    try:
+        price_positions(conn)
+        for line in run_exits(conn, s):
+            log(f"  exit  {line}")
+        for line in run_triggers(conn, s):
+            log(f"  buy   {line}")
+        for line in poll_targets(conn, s, force=force_poll):
+            log(f"  read  {line}")
+    except RateLimited as exc:
+        error = str(exc)
+        log(f"  ~ rate limited, waiting {gmgn.cooldown_remaining()}s")
+    except MemeSolError as exc:
+        error = str(exc)
+        log(f"  ! {exc}")
+    store.beat(conn, error)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="MemeSol - the cycle")
+    parser.add_argument("--once", action="store_true", help="one cycle and exit")
+    parser.add_argument("--loop", action="store_true", help="keep cycling")
+    args = parser.parse_args(argv)
+
+    conn = store.connect()
+    if wallets.ensure_seed(conn):
+        log("seeded the first target")
+    budget.configure(settings.load(conn).gmgn_plan)
+
+    if not gmgn.is_configured():
+        log("gmgn-cli has no API key yet - run `gmgn-cli config`, create the key "
+            "at gmgn.ai, then `gmgn-cli config --apply <KEY>`")
+        return 2
+
+    s = settings.load(conn)
+    live, why = trade.live_allowed(s)
+    log(f"starting - {'LIVE TRADING' if live else 'paper (' + why + ')'}, "
+        f"bankroll ${s.bankroll_usd:,.0f}, ticket ${s.ticket_usd:,.0f}")
+
+    if args.once or not args.loop:
+        cycle(conn, force_poll=True)
+        return 0
+
+    while True:
+        try:
+            cycle(conn)
+        except KeyboardInterrupt:
+            log("stopped")
+            return 0
+        except Exception as exc:                    # never die quietly
+            log(f"! unexpected: {exc!r}")
+            store.beat(conn, repr(exc))
+        wait = gmgn.cooldown_remaining() or settings.load(conn).price_poll_sec
+        time.sleep(max(1, wait))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
