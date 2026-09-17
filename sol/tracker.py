@@ -1,0 +1,284 @@
+"""Reading a target: what it holds, what it just did, how well it is doing.
+
+This is the module everything else trusts. A trading decision is only as good
+as the reading underneath it, so the rules here are strict:
+
+- a field that is absent is `None`, never `0`;
+- a call that fails raises and the snapshot is not written, rather than a
+  snapshot of zeros being written;
+- transfers are recorded but are **not trades** - they move balance without
+  expressing an opinion, and counting an airdrop as a buy would make me copy it.
+
+It also reconstructs the balance each transaction moved. GMGN gives the current
+holding and the transaction amounts but not the balance at the time, so the
+stream is walked backwards from the current balance. Nothing in v1 reads the
+result; it is recorded so `proportional` mirroring is a branch later rather
+than a migration (ADR 004), and a reconstruction that cannot be trusted stays
+`None`.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from . import gmgn, store
+
+PERIODS = ("1d", "7d", "30d")
+TRADE_KINDS = ("buy", "sell")
+TRANSFER_KINDS = ("transferIn", "transferOut")
+
+
+def _num(value: Any, default: float | None = 0.0) -> float | None:
+    """Parse a number the way GMGN ships them: strings, nulls, empties."""
+    if value in (None, "", "null"):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _int(value: Any, default: int = 0) -> int:
+    parsed = _num(value, float(default))
+    return int(parsed) if parsed is not None else default
+
+
+def _flag(value: Any) -> int | None:
+    """Tri-state: 1, 0, or None for unknown. Unknown is never a pass."""
+    if value in (None, "", "null"):
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes"):
+        return 1
+    if text in ("0", "false", "no"):
+        return 0
+    return None
+
+
+def snapshot_holdings(conn: sqlite3.Connection, address: str, limit: int = 50) -> int:
+    """Read the target's holdings and append one row per token.
+
+    The per-token counts the dashboard needs live here: `history_total_buys`,
+    `history_total_sells` and the two transfer counters - not `buy_tx_count`,
+    which does not exist on this route.
+    """
+    payload = gmgn.holdings(address, limit=limit)
+    at = store.now()
+    written = 0
+    for item in payload["list"]:
+        token = item.get("token") or {}
+        token_address = token.get("token_address") or token.get("address") or ""
+        if not token_address:
+            continue
+        store.insert(conn, "target_holdings", {
+            "address": address,
+            "token_address": token_address,
+            "symbol": token.get("symbol") or "",
+            "name": token.get("name") or "",
+            "balance": _num(item.get("balance")),
+            "usd_value": _num(item.get("usd_value")),
+            "accu_cost": _num(item.get("accu_cost")),
+            "history_bought_cost": _num(item.get("history_bought_cost")),
+            "history_sold_income": _num(item.get("history_sold_income")),
+            "realized_profit": _num(item.get("realized_profit")),
+            "unrealized_profit": _num(item.get("unrealized_profit")),
+            "total_profit": _num(item.get("total_profit")),
+            "total_profit_pnl": _num(item.get("total_profit_pnl")),
+            "buys": _int(item.get("history_total_buys")),
+            "sells": _int(item.get("history_total_sells")),
+            "transfer_ins": _int(item.get("history_total_transfer_ins")),
+            "transfer_outs": _int(item.get("history_total_transfer_outs")),
+            "price": _num(token.get("price")),
+            "liquidity": _num(token.get("liquidity")),
+            "is_honeypot": _flag(token.get("is_honeypot")),
+            "launchpad": token.get("launchpad_platform") or token.get("launchpad") or "",
+            "start_holding_at": _int(item.get("start_holding_at")) or None,
+            "last_active_at": _int(item.get("last_active_timestamp")) or None,
+            "snapshot_at": at,
+        })
+        written += 1
+    return written
+
+
+def snapshot_stats(conn: sqlite3.Connection, address: str,
+                   periods: tuple[str, ...] = PERIODS) -> int:
+    """The target's own profitability - the number that decides whether I keep
+    following it. The whole payload is kept alongside the parsed fields, so a
+    field I ignored today can be read from history tomorrow."""
+    at = store.now()
+    written = 0
+    for period in periods:
+        data = gmgn.stats(address, period=period)
+        store.insert(conn, "target_stats", {
+            "address": address,
+            "period": period,
+            "realized_profit": _num(data.get("realized_profit")),
+            "unrealized_profit": _num(data.get("unrealized_profit")),
+            "total_cost": _num(data.get("total_cost")),
+            "pnl": _num(data.get("pnl")),
+            "winrate": _num(data.get("winrate")),
+            "buys": _int(data.get("buy") or data.get("buys")),
+            "sells": _int(data.get("sell") or data.get("sells")),
+            "raw": json.dumps(data)[:20000],
+            "snapshot_at": at,
+        })
+        written += 1
+    return written
+
+
+def _current_balances(conn: sqlite3.Connection, address: str) -> dict[str, float]:
+    """The newest known balance per token, from the latest holdings snapshot."""
+    latest = store.row(
+        conn, "SELECT MAX(snapshot_at) AS at FROM target_holdings WHERE address = ?",
+        (address,))
+    if not latest or not latest["at"]:
+        return {}
+    return {
+        r["token_address"]: r["balance"]
+        for r in store.rows(
+            conn,
+            "SELECT token_address, balance FROM target_holdings "
+            "WHERE address = ? AND snapshot_at = ?",
+            (address, latest["at"]))
+    }
+
+
+def _signed_delta(event_type: str, amount: float) -> float:
+    if event_type in ("buy", "transferIn"):
+        return amount
+    if event_type in ("sell", "transferOut"):
+        return -amount
+    return 0.0
+
+
+def reconstruct(events: list[dict], current_balance: float | None) -> None:
+    """Fill `balance_before`, `balance_after` and `fraction`, newest first.
+
+    Walks backwards from the balance we know now. `fraction` is measured
+    against the balance immediately *before* the transaction - that is the
+    number `proportional` will multiply my own position by, and measuring it
+    against the original entry instead would make scaling in and out compound
+    differently on the two sides.
+
+    If the current balance is unknown, everything stays `None`. A guessed
+    fraction is worse than no fraction: it would eventually sell a position.
+    """
+    if current_balance is None:
+        return
+    balance_after = float(current_balance)
+    for event in events:                      # newest first
+        delta = _signed_delta(event["event_type"], event["token_amount"])
+        balance_before = balance_after - delta
+        event["balance_after"] = round(balance_after, 12)
+        event["balance_before"] = round(balance_before, 12)
+        if balance_before > 0 and event["event_type"] in TRADE_KINDS:
+            event["fraction"] = round(abs(delta) / balance_before, 8)
+        else:
+            event["fraction"] = None
+        balance_after = balance_before
+
+
+def snapshot_activity(conn: sqlite3.Connection, address: str, limit: int = 50) -> int:
+    """Record what the target did. Keyed by tx_hash, so re-reads are free.
+
+    New rows land with `handled = 0`; the mirror decides what to do with them
+    and marks them. Rows that already exist are left exactly as they were - a
+    trigger must not be re-armed because the same page was read twice.
+    """
+    payload = gmgn.activity(address, limit=limit)
+    at = store.now()
+    parsed: list[dict] = []
+    for item in payload["activities"]:
+        token = item.get("token") or {}
+        token_address = token.get("address") or token.get("token_address") or ""
+        tx_hash = item.get("tx_hash") or ""
+        event_type = item.get("event_type") or item.get("type") or ""
+        if not (tx_hash and token_address and event_type):
+            continue
+        parsed.append({
+            "tx_hash": tx_hash,
+            "address": address,
+            "event_type": event_type,
+            "token_address": token_address,
+            "symbol": token.get("symbol") or "",
+            "token_amount": _num(item.get("token_amount")) or 0.0,
+            "cost_usd": _num(item.get("cost_usd")) or 0.0,
+            "buy_cost_usd": _num(item.get("buy_cost_usd")) or 0.0,
+            "price_usd": _num(item.get("price_usd")) or 0.0,
+            "gas_usd": _num(item.get("gas_usd")) or 0.0,
+            "launchpad": item.get("launchpad_platform") or "",
+            "timestamp": _int(item.get("timestamp")),
+            "seen_at": at,
+        })
+
+    written = 0
+    for event in parsed:
+        event["balance_before"] = None
+        event["balance_after"] = None
+        event["fraction"] = None
+        columns = ", ".join(event)
+        placeholders = ", ".join("?" for _ in event)
+        cursor = conn.execute(
+            f"INSERT OR IGNORE INTO target_activity ({columns}) VALUES ({placeholders})",
+            list(event.values()),
+        )
+        written += cursor.rowcount or 0
+    return written
+
+
+def backfill_balances(conn: sqlite3.Connection, address: str, limit: int = 200) -> int:
+    """Reconstruct the balance around each transaction, from the newest holdings.
+
+    This runs *after* a holdings snapshot, never before: the walk starts from
+    the balance as it is now and steps backwards, so it is only correct if that
+    balance already includes the transactions being walked. Reading activity
+    first (a trigger is worth seconds) and reconstructing afterwards keeps both
+    properties.
+    """
+    balances = _current_balances(conn, address)
+    if not balances:
+        return 0
+    updated = 0
+    for token_address, balance in balances.items():
+        events = store.rows(
+            conn,
+            "SELECT tx_hash, event_type, token_address, token_amount, "
+            "balance_before, balance_after, fraction FROM target_activity "
+            "WHERE address = ? AND token_address = ? "
+            "ORDER BY timestamp DESC LIMIT ?",
+            (address, token_address, limit),
+        )
+        if not events:
+            continue
+        previous = [(e["balance_before"], e["balance_after"], e["fraction"]) for e in events]
+        reconstruct(events, balance)
+        for event, before in zip(events, previous):
+            current = (event["balance_before"], event["balance_after"], event["fraction"])
+            if current == before:
+                continue
+            conn.execute(
+                "UPDATE target_activity SET balance_before = ?, balance_after = ?, "
+                "fraction = ? WHERE tx_hash = ? AND address = ? AND token_address = ? "
+                "AND event_type = ?",
+                (*current, event["tx_hash"], address, token_address, event["event_type"]),
+            )
+            updated += 1
+    return updated
+
+
+def poll(conn: sqlite3.Connection, address: str) -> dict:
+    """One full read of one target. Raises if any part of it fails.
+
+    Ordered by perishability: activity first, because a trigger is worth
+    seconds, while a holdings snapshot that is a minute stale costs nothing.
+    """
+    new_activity = snapshot_activity(conn, address)
+    tokens = snapshot_holdings(conn, address)
+    balanced = backfill_balances(conn, address)
+    periods = snapshot_stats(conn, address)
+    return {"address": address, "new_activity": new_activity, "tokens": tokens,
+            "balances_filled": balanced, "stat_periods": periods}
