@@ -203,10 +203,16 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
 
     WAL because the dashboard reads while the runner writes, and the dashboard
     being slow must never be a reason the hunt stops.
+
+    `check_same_thread=False` because the dashboard serves requests on a thread
+    pool. Every caller that shares a connection across threads serialises its
+    own access - `web.py` holds a lock around each request - and the runner is a
+    separate process, which is WAL's problem to solve, not the GIL's.
     """
     target = Path(path) if path else config.DB_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target, timeout=30, isolation_level=None)
+    conn = sqlite3.connect(target, timeout=30, isolation_level=None,
+                           check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -272,11 +278,12 @@ def beat(conn: sqlite3.Connection, error: str = "") -> None:
         "cycles = heartbeat.cycles + 1",
         (now(),),
     )
-    if error:
-        conn.execute(
-            "UPDATE heartbeat SET last_error = ?, error_at = ? WHERE id = 1",
-            (error[:1000], now()),
-        )
+    # A cleared error matters as much as a recorded one: a stale message on the
+    # dashboard is read as "it is still broken" long after it recovered.
+    conn.execute(
+        "UPDATE heartbeat SET last_error = ?, error_at = ? WHERE id = 1",
+        (error[:1000], now() if error else None),
+    )
 
 
 def skip(conn: sqlite3.Connection, reason: str, **fields: Any) -> None:
