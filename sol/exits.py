@@ -1,0 +1,140 @@
+"""The exit engine: one pure decision per position, per tick.
+
+`decide()` takes a marked position and a settings snapshot and returns what
+should happen. It touches nothing - no database, no network, no clock beyond
+the one handed to it - so every rule in here is testable with a dictionary,
+and the traps that cost money elsewhere are cheap to encode as tests.
+
+**The shape of the rules**
+
+    open ──stop-win reached──▶ trailing ──price falls TRAILING_PCT from peak──▶ sold
+      │                           │
+      └──stop-loss / time-stop────┴──▶ sold
+
+The stop-win does not sell (ADR 002). It marks the moment the trade became a
+winner and hands the position to the trailing stop, which keeps the upside open
+and puts a floor under the profit.
+
+**Precedence**, when more than one rule fires on the same tick:
+
+    manual > stop_loss > trailing > time_stop
+
+Manual is not decided here - it is a command, and it is executed before this
+engine runs at all. A stop-loss must never lose a tick to a time-stop: both
+sell, but the stop-loss means the position is falling and the time-stop only
+means it is old.
+
+**Zero means off.** Every threshold is guarded by `if value and ...`. The naive
+reading of each zero is catastrophic in its own way: a stop-loss at 0% closes
+every position on its first red tick, a time-stop at 0 minutes sells everything
+immediately, and a trailing stop at 0% sells on any fall below the peak, which
+is every tick. See the vault trap.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+HOLD = "hold"
+ARM = "arm"
+PEAK = "peak"
+SELL = "sell"
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    reason: str = ""
+    detail: str = ""
+    price: float = 0.0
+
+    def __bool__(self) -> bool:
+        return self.action != HOLD
+
+
+def stopwin_reached(position: dict, s: Any) -> tuple[bool, str]:
+    """Has the stop-win fired? Percentage or absolute, whichever comes first."""
+    if s.stopwin_pct and position["pnl_pct"] >= s.stopwin_pct:
+        return True, f"+{position['pnl_pct']:.1f}% >= stop-win {s.stopwin_pct:g}%"
+    if s.stopwin_usd and position["pnl_usd"] >= s.stopwin_usd:
+        return True, f"+${position['pnl_usd']:.2f} >= stop-win ${s.stopwin_usd:g}"
+    return False, ""
+
+
+def decide(position: dict, s: Any) -> Decision:
+    """What should happen to this position right now.
+
+    `position` is a row passed through `positions.mark()`, so it carries
+    `price_now`, `pnl_pct`, `pnl_usd`, `peak_drawdown_pct` and `age_sec`.
+    """
+    price = position["price_now"]
+    if not price:
+        # No usable price this tick. Holding is the only honest answer: a
+        # missing price is not a fall, and treating it as one would sell the
+        # whole book on a bad API response.
+        return Decision(HOLD, "no_price", "no usable price this tick")
+
+    # 1. Stop-loss. First, always - it is the only rule that means the position
+    #    is actively going wrong.
+    if s.stoploss_pct and position["pnl_pct"] <= -abs(s.stoploss_pct):
+        return Decision(SELL, "stop_loss",
+                        f"{position['pnl_pct']:.1f}% <= -{abs(s.stoploss_pct):g}%", price)
+
+    # 2. Trailing, once armed.
+    if position["state"] == "trailing":
+        peak = position["peak_price"] or price
+        if price > peak:
+            return Decision(PEAK, "new_peak", f"new high {price:.8g}", price)
+        if s.trailing_pct and position["peak_drawdown_pct"] >= s.trailing_pct:
+            return Decision(
+                SELL, "trailing",
+                f"-{position['peak_drawdown_pct']:.1f}% from peak {peak:.8g} "
+                f"(trail {s.trailing_pct:g}%)", price)
+
+    # 3. The stop-win, which arms the trail instead of selling.
+    elif position["state"] == "open":
+        reached, why = stopwin_reached(position, s)
+        if reached:
+            if s.trailing_pct:
+                return Decision(ARM, "stop_win", why, price)
+            # Trailing switched off: with nothing to hand the position to, the
+            # stop-win has to be an exit or it would mean nothing at all.
+            return Decision(SELL, "stop_win", f"{why}; trailing is off", price)
+
+    # 4. Time-stop, last. It only means the position is old.
+    if s.timestop_min and position["age_sec"] >= s.timestop_min * 60:
+        return Decision(SELL, "time_stop",
+                        f"open {position['age_sec'] / 60:.1f}min >= "
+                        f"{s.timestop_min:g}min", price)
+
+    return Decision(HOLD)
+
+
+def describe(s: Any) -> list[dict]:
+    """How the rules currently stand, for the dashboard to render honestly.
+
+    A disabled rule is shown as off rather than as `0`, because a zero on a
+    screen invites exactly the misreading this whole convention exists to
+    prevent.
+    """
+    rows = [
+        {"rule": "Stop-win", "on": bool(s.stopwin_pct or s.stopwin_usd),
+         "value": (f"+{s.stopwin_pct:g}%" if s.stopwin_pct else "")
+                  + (" or " if s.stopwin_pct and s.stopwin_usd else "")
+                  + (f"+${s.stopwin_usd:g}" if s.stopwin_usd else ""),
+         "note": "arms the trailing stop, does not sell"},
+        {"rule": "Trailing stop", "on": bool(s.trailing_pct),
+         "value": f"{s.trailing_pct:g}% from peak",
+         "note": "active only once the stop-win has armed it"},
+        {"rule": "Stop-loss", "on": bool(s.stoploss_pct),
+         "value": f"-{abs(s.stoploss_pct):g}%",
+         "note": "checked before every other rule"},
+        {"rule": "Time-stop", "on": bool(s.timestop_min),
+         "value": f"{s.timestop_min:g} min",
+         "note": "checked last; being old is the weakest reason to sell"},
+    ]
+    for row in rows:
+        if not row["on"]:
+            row["value"] = "off"
+    return rows
