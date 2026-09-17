@@ -1,0 +1,127 @@
+"""What the mirror must refuse, and why each refusal exists."""
+
+from __future__ import annotations
+
+import pytest
+
+from sol import mirror, positions, store, wallets
+from sol.settings import FIELDS, Settings
+
+TARGET = "83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN"
+TOKEN = "9oXA1VWKNiYDYa6VKHBFFBBvZdvuhw1b2eD5Aka7YrVt"
+
+
+def make_settings(**overrides):
+    values = {f.key: f.default for f in FIELDS}
+    values.update({k.upper(): v for k, v in overrides.items()})
+    return Settings(values)
+
+
+@pytest.fixture()
+def conn():
+    connection = store.connect(":memory:")
+    wallets.add(connection, TARGET, label="Target 1")
+    yield connection
+    connection.close()
+
+
+def add_event(conn, *, event_type="buy", token=TOKEN, tx="tx1", age_sec=10,
+              amount=1000.0, cost=500.0, price=0.5):
+    store.insert(conn, "target_activity", {
+        "tx_hash": tx, "address": TARGET, "event_type": event_type,
+        "token_address": token, "symbol": "FLAME", "token_amount": amount,
+        "cost_usd": cost, "price_usd": price, "timestamp": store.now() - age_sec,
+        "seen_at": store.now(),
+    })
+
+
+def test_a_fresh_buy_becomes_a_trigger(conn):
+    add_event(conn)
+    triggers = mirror.scan(conn, make_settings(), check_safety=False)
+    assert len(triggers) == 1
+    assert triggers[0].token_address == TOKEN
+    assert triggers[0].ticket_usd == 50.0
+
+
+def test_a_transfer_in_is_never_copied(conn):
+    # An airdrop looks exactly like a buy in the stream and means nothing.
+    add_event(conn, event_type="transferIn")
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+
+
+def test_a_sell_is_not_a_buy_signal(conn):
+    add_event(conn, event_type="sell")
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+
+
+def test_a_stale_signal_is_dropped_not_chased(conn):
+    add_event(conn, age_sec=600)
+    assert mirror.scan(conn, make_settings(max_signal_age_sec=120), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "too_late"
+
+
+def test_age_zero_means_never_drop(conn):
+    add_event(conn, age_sec=99999)
+    assert len(mirror.scan(conn, make_settings(max_signal_age_sec=0), check_safety=False)) == 1
+
+
+def test_a_token_already_held_is_not_bought_again(conn):
+    positions.open_position(conn, token_address=TOKEN, symbol="FLAME", qty=1,
+                            entry_price=1, entry_cost_usd=50)
+    add_event(conn)
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "already_holding"
+
+
+def test_the_position_cap_refuses_and_says_so(conn):
+    for i in range(2):
+        positions.open_position(conn, token_address=f"held{i}", symbol="X", qty=1,
+                                entry_price=1, entry_cost_usd=10)
+    add_event(conn)
+    assert mirror.scan(conn, make_settings(max_open_positions=2), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "position_cap"
+
+
+def test_the_daily_cap_counts_what_was_spent_not_what_is_still_held(conn):
+    # The bug this encodes: a position half sold still spent its full ticket.
+    pid = positions.open_position(conn, token_address="other", symbol="X", qty=1000,
+                                  entry_price=0.28, entry_cost_usd=280)
+    positions.close(conn, pid, price=0.5, proceeds_usd=250, reason="manual", qty_sold=500)
+    add_event(conn)
+    assert mirror.scan(conn, make_settings(max_daily_spend_usd=300), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "daily_cap"
+
+
+def test_a_burst_cannot_spend_the_same_capital_twice(conn):
+    add_event(conn, tx="a", token="tokenA")
+    add_event(conn, tx="b", token="tokenB")
+    add_event(conn, tx="c", token="tokenC")
+    triggers = mirror.scan(conn, make_settings(max_open_positions=2), check_safety=False)
+    assert len(triggers) == 2
+    assert mirror.recent_skips(conn)[0]["reason"] == "position_cap"
+
+
+def test_an_unimplemented_mirror_mode_refuses_loudly(conn):
+    conn.execute("UPDATE targets SET mirror_mode = 'proportional' WHERE address = ?", (TARGET,))
+    add_event(conn)
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "mode_not_implemented"
+
+
+def test_a_paused_target_stops_triggering(conn):
+    wallets.set_active(conn, TARGET, False)
+    add_event(conn)
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+
+
+def test_a_handled_event_is_not_triggered_twice(conn):
+    add_event(conn)
+    assert len(mirror.scan(conn, make_settings(), check_safety=False)) == 1
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+
+
+def test_oldest_first_so_a_burst_keeps_its_order(conn):
+    add_event(conn, tx="new", token="tokenNEW", age_sec=5)
+    add_event(conn, tx="old", token="tokenOLD", age_sec=60)
+    triggers = mirror.scan(conn, make_settings(max_open_positions=1), check_safety=False)
+    assert [t.token_address for t in triggers] == ["tokenOLD"]
