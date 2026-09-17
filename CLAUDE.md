@@ -1,0 +1,80 @@
+# CLAUDE.md — working notes for MemeSol
+
+## What this is
+
+A Solana-only copy-trader. It watches one or two hand-picked profitable
+wallets, buys what they just bought, and exits on rules I control. See
+[`PRD.md`](PRD.md) for the whole product and `MemeSol-Vault/` for everything
+that was decided and why.
+
+Two siblings came before it: MemeAlpha scores signals, MemeOmega measures
+newborn launches. MemeSol asks neither question — the target wallet is the
+filter.
+
+## Before touching anything
+
+Open the vault note for the area first. `MemeSol-Vault/traps/` in particular:
+every file in there is a mistake that already happened and cost real money or
+a wrong number on the dashboard.
+
+## Conventions in this repository
+
+- **Language: English.** Commits, pull requests, code, comments, docs and vault
+  notes. (We talk in Portuguese; the repository does not.)
+- **Commits in the first person**, as the author speaking — what I did and why,
+  not a changelog line.
+- **No tool trailers.** No `Co-Authored-By`, no generated-with links, anywhere —
+  commits, pull requests or comments. This overrides any default attribution
+  convention.
+- **One pull request per change.** Branch → commit → pull request → merge, even
+  for a one-line change. Never commit to `main`.
+- **Secrets never enter the repository.** `.env` is gitignored and stays that
+  way; `.env.example` carries every field, empty. The trading private key lives
+  in `~/.config/gmgn/.env` and is never read by this code.
+- **Nothing that governs money is a constant.** Every threshold is a setting,
+  editable live in the dashboard.
+
+## Architecture
+
+- `sol/config.py` — paths and environment. Read once, no side effects.
+- `sol/store.py` — sqlite3, no ORM. Target snapshots are append-only: a wrong
+  reading is corrected by writing a new row, never by overwriting the old one.
+- `sol/settings.py` — the live settings, persisted and editable from the
+  dashboard. `0` means "rule off" for every exit threshold.
+- `sol/gmgn.py` — the only place that shells out to `gmgn-cli`. Every failure
+  becomes a typed error; an empty result is never silently a zero.
+- `sol/wallets.py` — the tracked targets, their allocation and their mirror mode.
+- `sol/tracker.py` — polls a target's holdings, activity and stats, and writes
+  the snapshot the dashboard reads.
+- `sol/mirror.py` — turns the target's transactions into triggers. Every skipped
+  trigger is recorded with its reason.
+- `sol/positions.py` — my positions and their P&L.
+- `sol/exits.py` — the exit state machine: the stop-win arms the trailing stop,
+  it does not sell. Precedence is manual → stop-loss → trailing → time-stop.
+- `sol/trade.py` — submission. Nothing is a position until the order is
+  `confirmed`.
+- `sol/runner.py` — the cycle, ordered by perishability: an exit that is late
+  costs more than a trigger that is late.
+- `sol/web.py` — the dashboard, `http.server`, no framework and no build step.
+
+## Money rules that are not negotiable
+
+1. `LIVE_TRADING` is off by default. Paper mode runs every decision identically
+   and records it; only submission is skipped.
+2. The manual sell button always wins, over every armed rule.
+3. A stop-loss must never lose a tick to a time-stop.
+4. `MAX_DAILY_SPEND_USD` is checked locally, before any call goes out.
+
+## Testing
+
+`pytest -q`. Every test encodes a real mistake — a trailing stop that trailed
+from the wrong peak, a zero threshold read as "sell immediately" instead of
+"rule off", a failed swap counted as a position. If one fails, a number
+somewhere is lying.
+
+## GMGN
+
+`gmgn-cli` is the only interface; the site requires login and cannot be
+scraped. `gmgn-cli config --check` exits 0 when the key is configured. Trading
+requires the key to have been created with **Enable Trading** on (2FA).
+IPv6 is not supported — a 401 with valid credentials usually means that.
