@@ -1,0 +1,180 @@
+"""The live settings: everything that governs money, editable while it runs.
+
+Nothing in this project hard-codes a threshold. Every number that decides a
+trade is declared here, persisted in sqlite, and editable from the dashboard
+with effect on the next cycle - no restart, no edit to the source.
+
+**`0` means the rule is off** for every exit threshold. That convention is not
+decoration: the naive reading of a zero is catastrophic in a different way for
+each field - a stop-loss at 0% closes every position on its first red tick, a
+time-stop at 0 minutes sells everything immediately. Callers must therefore
+write `if s.stoploss_pct and ...`, never `if ...`. See the vault note
+`rules/Zero means the rule is off` and its trap.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Any
+
+from . import store
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    group: str
+    kind: str          # int / float / bool / text
+    default: Any
+    label: str
+    help: str
+    unit: str = ""
+
+
+#: Declaration order is display order in the dashboard.
+FIELDS: tuple[Field, ...] = (
+    # --- capital ---------------------------------------------------------
+    Field("BANKROLL_USD", "Capital", "float", 1000.0, "Bankroll",
+          "The whole account. Every size is measured against this.", "$"),
+    Field("TICKET_USD", "Capital", "float", 50.0, "Ticket",
+          "What one copied buy spends. At a $1,000 bankroll, fewer and bigger "
+          "tickets beat many small ones - friction does not scale down.", "$"),
+    Field("MAX_OPEN_POSITIONS", "Capital", "int", 6, "Max open positions",
+          "How many positions may be open at once. 0 = no limit."),
+    Field("MAX_DAILY_SPEND_USD", "Capital", "float", 300.0, "Daily spend cap",
+          "Checked locally before any call goes out. 0 = no cap.", "$"),
+
+    # --- entry -----------------------------------------------------------
+    Field("MAX_SIGNAL_AGE_SEC", "Entry", "int", 120, "Max signal age",
+          "Drop a trigger older than this instead of chasing it. Copying late "
+          "is worse than not copying. 0 = never drop.", "s"),
+    Field("MIN_LIQUIDITY_USD", "Entry", "float", 5000.0, "Min liquidity",
+          "Refuse a token thinner than this - I have to be able to sell it "
+          "again. 0 = no floor.", "$"),
+    Field("MAX_RUG_RATIO", "Entry", "float", 0.5, "Max rug ratio",
+          "GMGN's rug ratio ceiling. 0 = do not check."),
+    Field("SLIPPAGE_PCT", "Entry", "int", 30, "Slippage",
+          "Price tolerance on a swap, 0-100.", "%"),
+    Field("ANTI_MEV", "Entry", "bool", True, "Anti-MEV",
+          "Route through protected channels. Recommended on."),
+
+    # --- exit ------------------------------------------------------------
+    Field("STOPWIN_PCT", "Exit", "float", 100.0, "Stop-win",
+          "Unrealized gain, as a percentage of entry cost, that ARMS the "
+          "trailing stop. It does not sell. 0 = off.", "%"),
+    Field("STOPWIN_USD", "Exit", "float", 0.0, "Stop-win (absolute)",
+          "Same trigger expressed in dollars of gain. Whichever of the two "
+          "hits first arms the trail. 0 = off.", "$"),
+    Field("TRAILING_PCT", "Exit", "float", 30.0, "Trailing stop",
+          "Once armed, sell when the price falls this far below its peak. "
+          "Wide on purpose - 10% is noise on a memecoin. 0 = off.", "%"),
+    Field("STOPLOSS_PCT", "Exit", "float", 35.0, "Stop-loss",
+          "Sell at this unrealized loss, as a percentage of entry cost. "
+          "0 = off.", "%"),
+    Field("TIMESTOP_MIN", "Exit", "float", 0.0, "Time-stop",
+          "Sell after this many minutes regardless of price. 0 = off.", "min"),
+
+    # --- execution -------------------------------------------------------
+    Field("LIVE_TRADING", "Execution", "bool", False, "Live trading",
+          "Off = paper. Every decision still runs and is recorded; only the "
+          "submission is skipped. Also needs MEMESOL_ALLOW_LIVE=1."),
+    Field("POLL_SEC", "Execution", "int", 20, "Target poll interval",
+          "How often a target is re-read. Bounded by the GMGN rate limit of "
+          "the plan I am on.", "s"),
+    Field("PRICE_POLL_SEC", "Execution", "int", 8, "Position price interval",
+          "How often open positions are re-priced. An exit that is late costs "
+          "more than a trigger that is late.", "s"),
+    Field("PRIORITY_FEE", "Execution", "float", 0.0, "Priority fee",
+          "Extra SOL paid for inclusion. 0 = let GMGN decide.", "SOL"),
+)
+
+BY_KEY = {f.key: f for f in FIELDS}
+GROUPS = tuple(dict.fromkeys(f.group for f in FIELDS))
+
+
+def _cast(field: Field, raw: Any) -> Any:
+    try:
+        if field.kind == "int":
+            return int(float(raw))
+        if field.kind == "float":
+            return float(raw)
+        if field.kind == "bool":
+            return str(raw).strip().lower() in ("1", "true", "on", "yes")
+        return str(raw)
+    except (TypeError, ValueError):
+        return field.default
+
+
+class Settings:
+    """A snapshot of the settings, read once per cycle.
+
+    Read once and passed down rather than queried per decision, so that every
+    rule inside a single cycle judges a position against the same numbers. A
+    setting changed halfway through a cycle takes effect on the next one.
+    """
+
+    def __init__(self, values: dict[str, Any]) -> None:
+        self._values = values
+
+    def __getattr__(self, name: str) -> Any:
+        key = name.upper()
+        if key in self._values:
+            return self._values[key]
+        raise AttributeError(name)
+
+    def __getitem__(self, key: str) -> Any:
+        return self._values[key.upper()]
+
+    def as_dict(self) -> dict[str, Any]:
+        return dict(self._values)
+
+    # Convenience for the rules that read as a pair.
+    @property
+    def stopwin_enabled(self) -> bool:
+        return bool(self._values["STOPWIN_PCT"] or self._values["STOPWIN_USD"])
+
+
+def load(conn: sqlite3.Connection) -> Settings:
+    stored = {r["key"]: r["value"] for r in store.rows(conn, "SELECT key, value FROM settings")}
+    values: dict[str, Any] = {}
+    for field in FIELDS:
+        values[field.key] = _cast(field, stored[field.key]) if field.key in stored else field.default
+    return Settings(values)
+
+
+def save(conn: sqlite3.Connection, updates: dict[str, Any]) -> list[str]:
+    """Persist the settings that are known and changed. Returns what changed."""
+    changed: list[str] = []
+    current = load(conn)
+    for key, raw in updates.items():
+        key = key.upper()
+        field = BY_KEY.get(key)
+        if field is None:
+            continue
+        value = _cast(field, raw)
+        if value == current[key]:
+            continue
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+        changed.append(key)
+    return changed
+
+
+def reset(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM settings")
+
+
+def describe() -> list[dict]:
+    """The field declarations, for the dashboard to render a form from."""
+    return [
+        {
+            "key": f.key, "group": f.group, "kind": f.kind, "default": f.default,
+            "label": f.label, "help": f.help, "unit": f.unit,
+            "off_at_zero": f.group == "Exit" and f.kind in ("int", "float"),
+        }
+        for f in FIELDS
+    ]
