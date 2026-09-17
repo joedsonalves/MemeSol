@@ -83,9 +83,13 @@ CREATE TABLE IF NOT EXISTS target_stats (
     unrealized_profit REAL NOT NULL DEFAULT 0,
     total_cost        REAL NOT NULL DEFAULT 0,
     pnl               REAL NOT NULL DEFAULT 0,    -- ratio
-    winrate           REAL NOT NULL DEFAULT 0,    -- 0..1
-    buys              INTEGER NOT NULL DEFAULT 0,
+    winrate           REAL NOT NULL DEFAULT 0,    -- 0..1, from pnl_stat
+    buys              INTEGER NOT NULL DEFAULT 0,  -- payload calls these buy/sell
     sells             INTEGER NOT NULL DEFAULT 0,
+    token_num         INTEGER NOT NULL DEFAULT 0,
+    avg_hold_sec      REAL NOT NULL DEFAULT 0,
+    native_balance    REAL NOT NULL DEFAULT 0,     -- SOL left to trade with
+    tags              TEXT NOT NULL DEFAULT '',
     raw               TEXT NOT NULL DEFAULT '',   -- the whole payload, kept
     snapshot_at       INTEGER NOT NULL
 );
@@ -239,6 +243,10 @@ def update(conn: sqlite3.Connection, table: str, data: dict, where: str, args: I
 #: none, so each one is attempted and its "duplicate column" refusal ignored.
 MIGRATIONS = (
     ("positions", "initial_cost_usd", "REAL NOT NULL DEFAULT 0"),
+    ("target_stats", "token_num", "INTEGER NOT NULL DEFAULT 0"),
+    ("target_stats", "avg_hold_sec", "REAL NOT NULL DEFAULT 0"),
+    ("target_stats", "native_balance", "REAL NOT NULL DEFAULT 0"),
+    ("target_stats", "tags", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

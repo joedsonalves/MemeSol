@@ -107,22 +107,37 @@ def snapshot_holdings(conn: sqlite3.Connection, address: str, limit: int = 50) -
 def snapshot_stats(conn: sqlite3.Connection, address: str,
                    periods: tuple[str, ...] = PERIODS) -> int:
     """The target's own profitability - the number that decides whether I keep
-    following it. The whole payload is kept alongside the parsed fields, so a
-    field I ignored today can be read from history tomorrow."""
+    following it.
+
+    The field names here are the payload's, not the ones the documentation
+    tables suggest: the P&L ratio is `realized_profit_pnl`, the trade counts are
+    `buy` and `sell` (singular), and the win rate lives inside `pnl_stat`, not
+    at the top level. Reading the plausible names instead stores zeros, and a
+    target showing a 0% win rate looks like a target to drop.
+
+    The whole payload is kept alongside the parsed fields, so a field I ignored
+    today can be read out of history tomorrow without re-spending quota.
+    """
     at = store.now()
     written = 0
     for period in periods:
         data = gmgn.stats(address, period=period)
+        pnl_stat = data.get("pnl_stat") or {}
+        common = data.get("common") or {}
         store.insert(conn, "target_stats", {
             "address": address,
             "period": period,
             "realized_profit": _num(data.get("realized_profit")),
             "unrealized_profit": _num(data.get("unrealized_profit")),
             "total_cost": _num(data.get("total_cost")),
-            "pnl": _num(data.get("pnl")),
-            "winrate": _num(data.get("winrate")),
-            "buys": _int(data.get("buy") or data.get("buys")),
-            "sells": _int(data.get("sell") or data.get("sells")),
+            "pnl": _num(data.get("realized_profit_pnl") or data.get("pnl")),
+            "winrate": _num(pnl_stat.get("winrate") or data.get("winrate")),
+            "buys": _int(data.get("buy")),
+            "sells": _int(data.get("sell")),
+            "token_num": _int(pnl_stat.get("token_num")),
+            "avg_hold_sec": _num(pnl_stat.get("avg_holding_period")),
+            "native_balance": _num(data.get("native_balance")),
+            "tags": ",".join(str(t) for t in (common.get("tags") or [])),
             "raw": json.dumps(data)[:20000],
             "snapshot_at": at,
         })
