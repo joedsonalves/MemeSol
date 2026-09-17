@@ -1,0 +1,21 @@
+# secrets never enter this repository
+.env
+
+# runtime data
+data/*.db
+data/*.db-journal
+data/*.log
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# obsidian workspace state (the notes are tracked, the UI state is not)
+MemeSol-Vault/.obsidian/workspace*.json
+MemeSol-Vault/.trash/
+
+# os
+Thumbs.db
+desktop.ini
