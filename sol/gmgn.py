@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import time
+from functools import lru_cache
 from typing import Any
 
 from . import config
@@ -34,6 +36,25 @@ SOL_DECIMALS = 9
 
 #: Set by a 429 - no call is attempted before this moment.
 _cooldown_until: float = 0.0
+
+
+@lru_cache(maxsize=4)
+def _resolve(name: str) -> str:
+    """Find the executable, including the shims npm writes on Windows.
+
+    `npm install -g` does not put `gmgn-cli` on Windows - it puts
+    `gmgn-cli.cmd`, and `subprocess` with `shell=False` will not find that by
+    the bare name. Resolving it here, once, is the alternative to `shell=True`,
+    which would put a user-supplied token address through a command line.
+    """
+    found = shutil.which(name)
+    if found:
+        return found
+    for suffix in (".cmd", ".exe", ".bat", ".ps1"):
+        found = shutil.which(name + suffix)
+        if found:
+            return found
+    return name
 
 
 def cooldown_remaining() -> int:
@@ -82,7 +103,7 @@ def run(*args: str, timeout: int = 60) -> Any:
     if remaining:
         raise RateLimited(f"in cooldown for another {remaining}s", int(_cooldown_until))
 
-    command = [config.GMGN_CLI, *args, "--raw"]
+    command = [_resolve(config.GMGN_CLI), *args, "--raw"]
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, timeout=timeout, shell=False
@@ -123,7 +144,7 @@ def is_configured() -> bool:
     """`config --check` exits 0 once an API key has been applied."""
     try:
         done = subprocess.run(
-            [config.GMGN_CLI, "config", "--check"],
+            [_resolve(config.GMGN_CLI), "config", "--check"],
             capture_output=True, text=True, timeout=20, shell=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
