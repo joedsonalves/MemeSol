@@ -25,7 +25,7 @@ import time
 from functools import lru_cache
 from typing import Any
 
-from . import config
+from . import budget, config
 from .errors import BadResponse, CliFailed, NotConfigured, RateLimited
 
 #: Copied from GMGN's chain-currency table, never from memory: the last digit
@@ -102,6 +102,11 @@ def run(*args: str, timeout: int = 60) -> Any:
     remaining = cooldown_remaining()
     if remaining:
         raise RateLimited(f"in cooldown for another {remaining}s", int(_cooldown_until))
+
+    # Pay locally before asking. Being refused here costs a delay; being
+    # refused by GMGN costs a five-minute ban that every retry extends.
+    if not budget.take(args):
+        raise RateLimited("local rate budget is empty - skipping rather than risking a ban")
 
     command = [_resolve(config.GMGN_CLI), *args, "--raw"]
     try:

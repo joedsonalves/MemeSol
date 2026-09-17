@@ -1,0 +1,121 @@
+"""The local rate budget: pace myself instead of being paced by a ban.
+
+GMGN's limiter is a leaky bucket per plan - Free `5/5`, Plus `20/20`, Pro
+`50/50` as rate/capacity - and every route costs a different weight. Going over
+does not simply fail the one request: it bans the IP for five minutes, and each
+request sent during the cooldown extends the ban by another five seconds.
+
+So the expensive mistake is not being slow. It is being greedy once.
+
+I learned this the direct way - my first real cycle asked for activity,
+holdings and three periods of stats in a row, about fourteen weight units into
+a bucket of five, and the answer was a ban rather than data.
+
+This module keeps the same bucket locally and refuses *before* the call goes
+out. A refusal here costs a delay; a refusal from GMGN costs five minutes.
+"""
+
+from __future__ import annotations
+
+import time
+
+#: rate (weight per second), capacity (burst) - from GMGN's published limits.
+PLANS = {
+    "free": (5.0, 5.0),
+    "plus": (20.0, 20.0),
+    "pro": (50.0, 50.0),
+}
+
+#: What each command costs. Unknown routes are charged the highest weight I
+#: have seen rather than the lowest - guessing cheap is what gets you banned.
+WEIGHTS = {
+    "portfolio holdings": 2,
+    "portfolio info": 2,
+    "portfolio activity": 3,
+    "portfolio stats": 3,
+    "portfolio profits": 3,
+    "portfolio token-balance": 2,
+    "portfolio created-tokens": 2,
+    "token info": 2,
+    "token security": 2,
+    "order get": 2,
+    "swap": 3,
+    "gas-price": 1,
+}
+DEFAULT_WEIGHT = 3
+
+
+def weight_of(args: tuple[str, ...]) -> int:
+    """Charge by the longest matching command prefix."""
+    two = " ".join(args[:2])
+    if two in WEIGHTS:
+        return WEIGHTS[two]
+    one = args[0] if args else ""
+    return WEIGHTS.get(one, DEFAULT_WEIGHT)
+
+
+class Bucket:
+    """A leaky bucket that mirrors the one on the other side."""
+
+    def __init__(self, plan: str = "free", safety: float = 0.8) -> None:
+        rate, capacity = PLANS.get(plan.lower(), PLANS["free"])
+        # Deliberately slower than the published rate. The two buckets do not
+        # tick together, and being 20% under costs a fraction of a second while
+        # being 1% over costs five minutes.
+        self.rate = rate * safety
+        self.capacity = capacity
+        self.tokens = capacity
+        self.updated = time.monotonic()
+
+    def _refill(self) -> None:
+        now = time.monotonic()
+        self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
+        self.updated = now
+
+    def wait_for(self, weight: int) -> float:
+        """Seconds until this call can be afforded. 0 means now."""
+        self._refill()
+        # A call heavier than the bucket can never be fully afforded. Waiting
+        # for a full bucket is the closest thing to right; returning 0 would
+        # send it immediately with the bucket nearly empty, which is exactly
+        # the greedy mistake this module exists to stop.
+        weight = min(weight, self.capacity)
+        if self.tokens >= weight:
+            return 0.0
+        return (weight - self.tokens) / self.rate
+
+    def charge(self, weight: int) -> None:
+        self._refill()
+        self.tokens = max(0.0, self.tokens - weight)
+
+    def take(self, weight: int, block: bool = True, max_wait: float = 10.0) -> bool:
+        """Pay for a call, waiting if needed. False means "do not call"."""
+        delay = self.wait_for(weight)
+        if delay > 0:
+            if not block or delay > max_wait:
+                return False
+            time.sleep(delay)
+        self.charge(weight)
+        return True
+
+    def headroom(self) -> float:
+        self._refill()
+        return self.tokens
+
+
+#: One bucket per process. The runner and the dashboard are separate processes
+#: and each keeps its own, which is why the safety margin is not optional.
+_bucket = Bucket()
+
+
+def configure(plan: str) -> None:
+    global _bucket
+    _bucket = Bucket(plan)
+
+
+def take(args: tuple[str, ...], block: bool = True) -> bool:
+    return _bucket.take(weight_of(args), block=block)
+
+
+def headroom() -> float:
+    return _bucket.headroom()
