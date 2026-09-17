@@ -61,6 +61,15 @@ def cooldown_remaining() -> int:
     return max(0, int(_cooldown_until - time.time()))
 
 
+#: The CLI's own failure line, e.g. `failed: HTTP 429 code=429
+#: error=RATE_LIMIT_BANNED`. Matched narrowly on purpose.
+_RATE_LIMITED = re.compile(r"HTTP 429|code=429|RATE_LIMIT_[A-Z]+|\"code\"\s*:\s*429")
+
+
+def _looks_rate_limited(blob: str) -> bool:
+    return bool(_RATE_LIMITED.search(blob))
+
+
 def _note_rate_limit(payload: str) -> RateLimited:
     global _cooldown_until
     reset_at = None
@@ -120,10 +129,13 @@ def run(*args: str, timeout: int = 60) -> Any:
     except subprocess.TimeoutExpired as exc:
         raise CliFailed(" ".join(args), -1, f"timed out after {timeout}s") from exc
 
+    # Only a *failed* run is inspected for a rate limit. Scanning a successful
+    # payload for "429" matches base58 addresses, transaction hashes and plain
+    # numbers - it read a perfectly good page of activity as a ban once already.
     blob = f"{done.stdout}\n{done.stderr}"
-    if "429" in blob or "RATE_LIMIT" in blob:
-        raise _note_rate_limit(blob)
     if done.returncode != 0:
+        if _looks_rate_limited(blob):
+            raise _note_rate_limit(blob)
         if "401" in blob or "403" in blob:
             raise NotConfigured(
                 "GMGN refused the credentials. Check `gmgn-cli config --check`, "
@@ -137,7 +149,7 @@ def run(*args: str, timeout: int = 60) -> Any:
         code = payload.get("code")
         if code not in (None, 0, 200):
             message = str(payload.get("message") or payload.get("error") or payload)
-            if code == 429 or "RATE_LIMIT" in message:
+            if code == 429 or _looks_rate_limited(message):
                 raise _note_rate_limit(json.dumps(payload))
             raise BadResponse(f"gmgn-cli {' '.join(args)}: {message[:300]}")
         if "data" in payload and isinstance(payload["data"], (dict, list)):
@@ -159,16 +171,24 @@ def is_configured() -> bool:
 
 # --- reading a target ----------------------------------------------------
 
-def holdings(wallet: str, limit: int = 50, cursor: str = "") -> dict:
+def holdings(wallet: str, limit: int = 50, cursor: str = "",
+             include_closed: bool = True) -> dict:
     """What the wallet holds, with quantities and per-token trade counts.
 
     The response key is `list`, not `holdings` - and in activity it is
     `activities`, not `list`. Getting those two backwards produces an empty
     read that looks exactly like an idle wallet.
+
+    `include_closed` asks for positions the wallet has fully exited, which come
+    back with a balance of zero. They are not dead weight: a zero is the known
+    end point the transaction walk needs to reconstruct what fraction each sell
+    represented. Without them, the only positions with no fractions are exactly
+    the ones that were sold - which is the data proportional mirroring is for.
     """
     args = ["portfolio", "holdings", "--chain", config.CHAIN, "--wallet", wallet,
             "--limit", str(limit), "--order-by", "last_active_timestamp",
-            "--direction", "desc"]
+            "--direction", "desc",
+            "--hide-closed", "false" if include_closed else "true"]
     if cursor:
         args += ["--cursor", cursor]
     payload = run(*args)
