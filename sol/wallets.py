@@ -1,0 +1,100 @@
+"""The targets: which wallets I follow, how much they may spend, how closely.
+
+The design assumes one or two active targets - that is the whole thesis, a
+small number of wallets with a real record - but the count is data, not a
+constant. Adding a fifth is a row, never a code change.
+
+Each target carries three things the bot needs:
+
+- `active` - paused targets keep their history and stop triggering buys. A
+  target that goes cold is paused, not deleted, because its record is the
+  evidence for whether my criteria for picking targets were any good.
+- `allocation_usd` - how much of the bankroll this target's signals may hold at
+  once. `0` means "no cap of its own", bounded only by the global limits.
+- `mirror_mode` - how closely I follow it (ADR 004).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+
+from . import store
+from .errors import MemeSolError
+
+MODES = ("newest_buy", "follow_exit", "proportional")
+SHIPPED_MODES = ("newest_buy",)
+
+#: The first target, from a wallet I picked by hand off its own record.
+SEED = (
+    "83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN",
+    "Target 1",
+    "First target. Picked by hand; its own P&L is on the dashboard every day, "
+    "and if that stops looking good it gets paused, not argued with.",
+)
+
+#: Base58, 32-44 characters. Solana addresses have no 0, O, I or l.
+_ADDRESS = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+
+def valid_address(address: str) -> bool:
+    return bool(_ADDRESS.match(address.strip()))
+
+
+def add(conn: sqlite3.Connection, address: str, label: str = "",
+        allocation_usd: float = 0.0, mirror_mode: str = "newest_buy",
+        note: str = "") -> None:
+    address = address.strip()
+    if not valid_address(address):
+        raise MemeSolError(f"{address!r} is not a Solana address")
+    if mirror_mode not in MODES:
+        raise MemeSolError(f"unknown mirror mode {mirror_mode!r}")
+    if mirror_mode not in SHIPPED_MODES:
+        raise MemeSolError(
+            f"mirror mode {mirror_mode!r} is specified but not implemented yet - "
+            "see ADR 004. Only newest_buy trades today."
+        )
+    conn.execute(
+        "INSERT INTO targets (address, label, active, allocation_usd, mirror_mode, "
+        "added_at, note) VALUES (?, ?, 1, ?, ?, ?, ?) "
+        "ON CONFLICT(address) DO UPDATE SET label = excluded.label, "
+        "allocation_usd = excluded.allocation_usd, mirror_mode = excluded.mirror_mode, "
+        "note = excluded.note",
+        (address, label or address[:6], float(allocation_usd), mirror_mode,
+         store.now(), note),
+    )
+
+
+def set_active(conn: sqlite3.Connection, address: str, active: bool) -> None:
+    """Pause or resume. History is never removed by this."""
+    conn.execute("UPDATE targets SET active = ? WHERE address = ?",
+                 (1 if active else 0, address.strip()))
+
+
+def remove(conn: sqlite3.Connection, address: str) -> None:
+    """Forget a target. Its snapshots and activity stay - they are evidence."""
+    conn.execute("DELETE FROM targets WHERE address = ?", (address.strip(),))
+
+
+def all_targets(conn: sqlite3.Connection) -> list[dict]:
+    return store.rows(conn, "SELECT * FROM targets ORDER BY added_at")
+
+
+def active_targets(conn: sqlite3.Connection) -> list[dict]:
+    return store.rows(conn, "SELECT * FROM targets WHERE active = 1 ORDER BY added_at")
+
+
+def get(conn: sqlite3.Connection, address: str) -> dict | None:
+    return store.row(conn, "SELECT * FROM targets WHERE address = ?", (address.strip(),))
+
+
+def ensure_seed(conn: sqlite3.Connection) -> bool:
+    """Put the first target in an empty database. Returns True if it did.
+
+    Only when there are no targets at all - so removing it stays removed.
+    """
+    if store.row(conn, "SELECT address FROM targets LIMIT 1"):
+        return False
+    address, label, note = SEED
+    add(conn, address, label=label, note=note)
+    return True
