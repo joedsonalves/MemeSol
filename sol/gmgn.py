@@ -1,0 +1,279 @@
+"""The only place that talks to GMGN.
+
+Everything goes through the `gmgn-cli` binary (ADR 003): the website is
+login-walled, and re-implementing the request signing in Python would put my
+private key in this process and eventually in a traceback. The CLI signs
+locally and sends only the signature.
+
+Two rules this module exists to enforce:
+
+1. **An empty result is never a zero.** A call that failed raises. A target
+   whose holdings could not be read is not a target holding nothing, and
+   letting those two look alike is how the bot decides a wallet went quiet.
+2. **429 is waited out, not retried.** GMGN's limiter extends the ban by five
+   seconds for every request sent during a cooldown, up to five minutes. The
+   cheapest response is to stop.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from typing import Any
+
+from . import config
+from .errors import BadResponse, CliFailed, NotConfigured, RateLimited
+
+#: Copied from GMGN's chain-currency table, never from memory: the last digit
+#: of the SOL mint is the difference between a swap and `no route`.
+SOL_MINT = "So11111111111111111111111111111111111111112"
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+SOL_DECIMALS = 9
+
+#: Set by a 429 - no call is attempted before this moment.
+_cooldown_until: float = 0.0
+
+
+def cooldown_remaining() -> int:
+    return max(0, int(_cooldown_until - time.time()))
+
+
+def _note_rate_limit(payload: str) -> RateLimited:
+    global _cooldown_until
+    reset_at = None
+    match = re.search(r'"reset_at"\s*:\s*(\d+)', payload)
+    if match:
+        reset_at = int(match.group(1))
+        _cooldown_until = float(reset_at)
+    else:
+        _cooldown_until = time.time() + 60
+    return RateLimited(payload.strip()[:300] or "rate limited", reset_at)
+
+
+def _extract_json(text: str) -> Any:
+    """Parse the CLI's stdout.
+
+    `--raw` prints JSON, but a stray banner line has to be survivable - the
+    alternative is a cycle dying because of a version notice.
+    """
+    text = text.strip()
+    if not text:
+        raise BadResponse("gmgn-cli returned nothing")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    start = min((i for i in (text.find("{"), text.find("[")) if i != -1), default=-1)
+    if start == -1:
+        raise BadResponse(f"no JSON in output: {text[:200]}")
+    decoder = json.JSONDecoder()
+    try:
+        value, _ = decoder.raw_decode(text[start:])
+        return value
+    except json.JSONDecodeError as exc:
+        raise BadResponse(f"unparseable output: {text[:200]}") from exc
+
+
+def run(*args: str, timeout: int = 60) -> Any:
+    """Run `gmgn-cli` with `--raw` and return the parsed payload."""
+    remaining = cooldown_remaining()
+    if remaining:
+        raise RateLimited(f"in cooldown for another {remaining}s", int(_cooldown_until))
+
+    command = [config.GMGN_CLI, *args, "--raw"]
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout, shell=False
+        )
+    except FileNotFoundError as exc:
+        raise NotConfigured(
+            "gmgn-cli is not on PATH - install it with `npm install -g gmgn-cli`"
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise CliFailed(" ".join(args), -1, f"timed out after {timeout}s") from exc
+
+    blob = f"{done.stdout}\n{done.stderr}"
+    if "429" in blob or "RATE_LIMIT" in blob:
+        raise _note_rate_limit(blob)
+    if done.returncode != 0:
+        if "401" in blob or "403" in blob:
+            raise NotConfigured(
+                "GMGN refused the credentials. Check `gmgn-cli config --check`, "
+                "and check that traffic is not leaving over IPv6 - that is the "
+                "usual cause of a 401 with a valid key."
+            )
+        raise CliFailed(" ".join(args), done.returncode, done.stderr or done.stdout)
+
+    payload = _extract_json(done.stdout)
+    if isinstance(payload, dict):
+        code = payload.get("code")
+        if code not in (None, 0, 200):
+            message = str(payload.get("message") or payload.get("error") or payload)
+            if code == 429 or "RATE_LIMIT" in message:
+                raise _note_rate_limit(json.dumps(payload))
+            raise BadResponse(f"gmgn-cli {' '.join(args)}: {message[:300]}")
+        if "data" in payload and isinstance(payload["data"], (dict, list)):
+            return payload["data"]
+    return payload
+
+
+def is_configured() -> bool:
+    """`config --check` exits 0 once an API key has been applied."""
+    try:
+        done = subprocess.run(
+            [config.GMGN_CLI, "config", "--check"],
+            capture_output=True, text=True, timeout=20, shell=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
+# --- reading a target ----------------------------------------------------
+
+def holdings(wallet: str, limit: int = 50, cursor: str = "") -> dict:
+    """What the wallet holds, with quantities and per-token trade counts.
+
+    The response key is `list`, not `holdings` - and in activity it is
+    `activities`, not `list`. Getting those two backwards produces an empty
+    read that looks exactly like an idle wallet.
+    """
+    args = ["portfolio", "holdings", "--chain", config.CHAIN, "--wallet", wallet,
+            "--limit", str(limit), "--order-by", "last_active_timestamp",
+            "--direction", "desc"]
+    if cursor:
+        args += ["--cursor", cursor]
+    payload = run(*args)
+    if not isinstance(payload, dict):
+        raise BadResponse("holdings: expected an object")
+    return {"list": payload.get("list") or [], "next": payload.get("next") or ""}
+
+
+def activity(wallet: str, kinds: tuple[str, ...] = ("buy", "sell", "transferIn", "transferOut"),
+             limit: int = 50, cursor: str = "", token: str = "") -> dict:
+    args = ["portfolio", "activity", "--chain", config.CHAIN, "--wallet", wallet,
+            "--limit", str(limit)]
+    for kind in kinds:
+        args += ["--type", kind]
+    if cursor:
+        args += ["--cursor", cursor]
+    if token:
+        args += ["--token", token]
+    payload = run(*args)
+    if not isinstance(payload, dict):
+        raise BadResponse("activity: expected an object")
+    return {"activities": payload.get("activities") or [], "next": payload.get("next") or ""}
+
+
+def stats(wallet: str, period: str = "7d") -> dict:
+    payload = run("portfolio", "stats", "--chain", config.CHAIN,
+                  "--wallet", wallet, "--period", period)
+    if isinstance(payload, list):
+        payload = payload[0] if payload else {}
+    if not isinstance(payload, dict):
+        raise BadResponse("stats: expected an object")
+    return payload
+
+
+# --- reading a token -----------------------------------------------------
+
+def token_info(address: str) -> dict:
+    payload = run("token", "info", "--chain", config.CHAIN, "--address", address)
+    if isinstance(payload, list):
+        payload = payload[0] if payload else {}
+    if not isinstance(payload, dict):
+        raise BadResponse("token info: expected an object")
+    return payload
+
+
+def token_security(address: str) -> dict:
+    payload = run("token", "security", "--chain", config.CHAIN, "--address", address)
+    if not isinstance(payload, dict):
+        raise BadResponse("token security: expected an object")
+    return payload
+
+
+def price_of(address: str) -> float:
+    """Current USD price, or raise. Never returns 0 for 'unknown'."""
+    info = token_info(address)
+    for key in ("price", "price_usd", "usd_price"):
+        value = info.get(key)
+        if value not in (None, "", 0, "0"):
+            return float(value)
+    raise BadResponse(f"no usable price for {address}")
+
+
+# --- trading -------------------------------------------------------------
+
+def to_lamports(sol: float) -> int:
+    return int(round(sol * 10 ** SOL_DECIMALS))
+
+
+def swap_buy(wallet: str, token: str, lamports: int, slippage: int,
+             anti_mev: bool = True, priority_fee: float = 0.0,
+             condition_orders: str = "") -> dict:
+    """Spend SOL on a token. `lamports` is the smallest unit, never SOL."""
+    args = ["swap", "--chain", config.CHAIN, "--from", wallet,
+            "--input-token", SOL_MINT, "--output-token", token,
+            "--amount", str(int(lamports)), "--slippage", str(int(slippage))]
+    if anti_mev:
+        args.append("--anti-mev")
+    if priority_fee:
+        args += ["--priority-fee", str(priority_fee)]
+    if condition_orders:
+        args += ["--condition-orders", condition_orders]
+    return run(*args, timeout=120)
+
+
+def swap_sell(wallet: str, token: str, percent: int, slippage: int,
+              anti_mev: bool = True, priority_fee: float = 0.0) -> dict:
+    """Sell a percentage of a held token back into SOL.
+
+    `--percent` is only legal because the input token is not a currency - it
+    must never be used to spend a fraction of SOL.
+    """
+    args = ["swap", "--chain", config.CHAIN, "--from", wallet,
+            "--input-token", token, "--output-token", SOL_MINT,
+            "--percent", str(int(percent)), "--slippage", str(int(slippage))]
+    if anti_mev:
+        args.append("--anti-mev")
+    if priority_fee:
+        args += ["--priority-fee", str(priority_fee)]
+    return run(*args, timeout=120)
+
+
+def order_get(order_id: str) -> dict:
+    payload = run("order", "get", "--chain", config.CHAIN, "--order-id", order_id)
+    if not isinstance(payload, dict):
+        raise BadResponse("order get: expected an object")
+    return payload
+
+
+def wallets_bound() -> list[dict]:
+    """The wallets the API key can trade from."""
+    payload = run("portfolio", "info")
+    if isinstance(payload, dict):
+        for key in ("wallets", "list", "data"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+        return [payload]
+    return payload if isinstance(payload, list) else []
+
+
+def trailing_condition(drawdown_pct: float, trigger_pct: float, sell_ratio: int = 100) -> str:
+    """A native trailing stop-loss, as the JSON `--condition-orders` wants.
+
+    This is the safety net, not the primary: my own exit engine trails on my
+    tick and can explain itself afterwards, but it stops existing the moment
+    this machine is off. `price_scale` is the trigger as a percentage of entry,
+    `drawdown_rate` the callback from the peak.
+    """
+    return json.dumps([{
+        "order_type": "loss_stop_trace",
+        "side": "sell",
+        "price_scale": str(int(100 + trigger_pct)),
+        "sell_ratio": str(int(sell_ratio)),
+        "drawdown_rate": str(int(drawdown_pct)),
+    }])
