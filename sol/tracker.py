@@ -29,6 +29,22 @@ PERIODS = ("1d", "7d", "30d")
 TRADE_KINDS = ("buy", "sell")
 TRANSFER_KINDS = ("transferIn", "transferOut")
 
+#: The CLI documents these as camelCase and the payload ships them snake_case:
+#: `transfer_in`, not `transferIn`. Normalised on the way in, so one spelling
+#: exists in the database and a transfer can never be mistaken for a buy.
+_EVENT_NAMES = {
+    "buy": "buy", "sell": "sell",
+    "transferin": "transferIn", "transfer_in": "transferIn",
+    "transferout": "transferOut", "transfer_out": "transferOut",
+    "add": "add", "remove": "remove",
+}
+
+
+def normalise_event(value: str) -> str:
+    key = str(value or "").strip()
+    return _EVENT_NAMES.get(key.lower().replace("-", "_"),
+                            _EVENT_NAMES.get(key.lower().replace("_", ""), key))
+
 
 def _num(value: Any, default: float | None = 0.0) -> float | None:
     """Parse a number the way GMGN ships them: strings, nulls, empties."""
@@ -211,7 +227,7 @@ def snapshot_activity(conn: sqlite3.Connection, address: str, limit: int = 50) -
         token = item.get("token") or {}
         token_address = token.get("address") or token.get("token_address") or ""
         tx_hash = item.get("tx_hash") or ""
-        event_type = item.get("event_type") or item.get("type") or ""
+        event_type = normalise_event(item.get("event_type") or item.get("type") or "")
         if not (tx_hash and token_address and event_type):
             continue
         parsed.append({
