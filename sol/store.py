@@ -1,0 +1,256 @@
+"""Storage: sqlite3, no ORM.
+
+Three shapes live here.
+
+**Targets and what they did.** Their holdings and stats are *snapshots* -
+append-only rows with a timestamp, never updated in place, so a parsing bug can
+be corrected by writing better rows instead of by losing the history. Their
+transactions are keyed by `tx_hash`, so re-reading the same page of activity
+costs nothing and never double-counts.
+
+**My positions.** These *are* updated in place, because a position has a
+current state and the exit engine reads it every few seconds. Everything that
+happened to it is appended to `position_events` instead, so the row can change
+without the story being lost.
+
+**What I refused to do.** Every skipped trigger, with its reason. The skip log
+is as interesting as the trade log: it is the only record of the trades the
+rules cost me.
+
+One deliberate piece of over-preparation: every target transaction carries the
+balance before it, the balance after it, and the fraction that implies. Nothing
+in v1 reads `fraction` - it is there so `proportional` mirroring is a branch
+later instead of a migration. See ADR 004.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS targets (
+    address        TEXT PRIMARY KEY,
+    label          TEXT NOT NULL DEFAULT '',
+    active         INTEGER NOT NULL DEFAULT 1,
+    allocation_usd REAL NOT NULL DEFAULT 0,      -- 0 = no per-target cap
+    mirror_mode    TEXT NOT NULL DEFAULT 'newest_buy',
+    added_at       INTEGER NOT NULL,
+    note           TEXT NOT NULL DEFAULT ''
+);
+
+-- Append-only. One row per token per read.
+CREATE TABLE IF NOT EXISTS target_holdings (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    address            TEXT NOT NULL,
+    token_address      TEXT NOT NULL,
+    symbol             TEXT NOT NULL DEFAULT '',
+    name               TEXT NOT NULL DEFAULT '',
+    balance            REAL NOT NULL DEFAULT 0,   -- quantity still held
+    usd_value          REAL NOT NULL DEFAULT 0,
+    accu_cost          REAL NOT NULL DEFAULT 0,   -- cost basis of what is held
+    history_bought_cost REAL NOT NULL DEFAULT 0,
+    history_sold_income REAL NOT NULL DEFAULT 0,
+    realized_profit    REAL NOT NULL DEFAULT 0,
+    unrealized_profit  REAL NOT NULL DEFAULT 0,
+    total_profit       REAL NOT NULL DEFAULT 0,
+    total_profit_pnl   REAL NOT NULL DEFAULT 0,   -- ratio: 1.5 = +150%
+    buys               INTEGER NOT NULL DEFAULT 0,
+    sells              INTEGER NOT NULL DEFAULT 0,
+    transfer_ins       INTEGER NOT NULL DEFAULT 0,
+    transfer_outs      INTEGER NOT NULL DEFAULT 0,
+    price              REAL NOT NULL DEFAULT 0,
+    liquidity          REAL NOT NULL DEFAULT 0,
+    is_honeypot        INTEGER,                   -- NULL = unknown, never 0
+    launchpad          TEXT NOT NULL DEFAULT '',
+    start_holding_at   INTEGER,
+    last_active_at     INTEGER,
+    snapshot_at        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_holdings_addr_at
+    ON target_holdings(address, snapshot_at DESC);
+
+-- Append-only. One row per read, per period.
+CREATE TABLE IF NOT EXISTS target_stats (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    address           TEXT NOT NULL,
+    period            TEXT NOT NULL,              -- 1d / 7d / 30d
+    realized_profit   REAL NOT NULL DEFAULT 0,
+    unrealized_profit REAL NOT NULL DEFAULT 0,
+    total_cost        REAL NOT NULL DEFAULT 0,
+    pnl               REAL NOT NULL DEFAULT 0,    -- ratio
+    winrate           REAL NOT NULL DEFAULT 0,    -- 0..1
+    buys              INTEGER NOT NULL DEFAULT 0,
+    sells             INTEGER NOT NULL DEFAULT 0,
+    raw               TEXT NOT NULL DEFAULT '',   -- the whole payload, kept
+    snapshot_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stats_addr_at
+    ON target_stats(address, period, snapshot_at DESC);
+
+-- Keyed by tx_hash: re-reading the same page is free and never double-counts.
+CREATE TABLE IF NOT EXISTS target_activity (
+    tx_hash        TEXT NOT NULL,
+    address        TEXT NOT NULL,
+    event_type     TEXT NOT NULL,                 -- buy/sell/transferIn/transferOut
+    token_address  TEXT NOT NULL,
+    symbol         TEXT NOT NULL DEFAULT '',
+    token_amount   REAL NOT NULL DEFAULT 0,
+    cost_usd       REAL NOT NULL DEFAULT 0,
+    buy_cost_usd   REAL NOT NULL DEFAULT 0,       -- on a sell: basis of what left
+    price_usd      REAL NOT NULL DEFAULT 0,
+    gas_usd        REAL NOT NULL DEFAULT 0,
+    launchpad      TEXT NOT NULL DEFAULT '',
+    -- for proportional mirroring (ADR 004); unread in v1, recorded from day one
+    balance_before REAL,
+    balance_after  REAL,
+    fraction       REAL,                          -- delta / balance_before
+    timestamp      INTEGER NOT NULL,
+    seen_at        INTEGER NOT NULL,
+    handled        INTEGER NOT NULL DEFAULT 0,    -- has the mirror looked at it
+    PRIMARY KEY (tx_hash, address, token_address, event_type)
+);
+CREATE INDEX IF NOT EXISTS idx_activity_addr_ts
+    ON target_activity(address, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_unhandled
+    ON target_activity(handled, timestamp DESC);
+
+-- My positions. Updated in place; the story is in position_events.
+CREATE TABLE IF NOT EXISTS positions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_address   TEXT NOT NULL,
+    symbol          TEXT NOT NULL DEFAULT '',
+    source_address  TEXT NOT NULL DEFAULT '',     -- which target triggered it
+    source_tx_hash  TEXT NOT NULL DEFAULT '',
+    target_price    REAL NOT NULL DEFAULT 0,      -- what the target paid
+    signal_at       INTEGER,                      -- when the target traded
+    qty             REAL NOT NULL DEFAULT 0,
+    entry_price     REAL NOT NULL DEFAULT 0,
+    entry_cost_usd  REAL NOT NULL DEFAULT 0,
+    opened_at       INTEGER NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'open', -- open / trailing / closed
+    peak_price      REAL NOT NULL DEFAULT 0,      -- tracked once trailing is armed
+    armed_at        INTEGER,                      -- when the stop-win fired
+    last_price      REAL NOT NULL DEFAULT 0,
+    last_priced_at  INTEGER,
+    closed_at       INTEGER,
+    exit_reason     TEXT NOT NULL DEFAULT '',
+    exit_price      REAL NOT NULL DEFAULT 0,
+    proceeds_usd    REAL NOT NULL DEFAULT 0,
+    realized_pnl    REAL NOT NULL DEFAULT 0,
+    fees_usd        REAL NOT NULL DEFAULT 0,
+    paper           INTEGER NOT NULL DEFAULT 1,   -- 1 until real money bought it
+    order_id        TEXT NOT NULL DEFAULT '',
+    -- the counterfactual ADR 002 promised to measure
+    stopwin_price   REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_positions_state ON positions(state, opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS position_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    position_id INTEGER NOT NULL,
+    at          INTEGER NOT NULL,
+    kind        TEXT NOT NULL,     -- opened/armed/peak/sold/failed/manual/note
+    price       REAL NOT NULL DEFAULT 0,
+    detail      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_events_position ON position_events(position_id, at);
+
+-- Everything I did not buy, and why.
+CREATE TABLE IF NOT EXISTS skips (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    at            INTEGER NOT NULL,
+    address       TEXT NOT NULL DEFAULT '',
+    token_address TEXT NOT NULL DEFAULT '',
+    symbol        TEXT NOT NULL DEFAULT '',
+    tx_hash       TEXT NOT NULL DEFAULT '',
+    reason        TEXT NOT NULL,
+    detail        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_skips_at ON skips(at DESC);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- One row, overwritten: is the runner alive and when did it last complete.
+CREATE TABLE IF NOT EXISTS heartbeat (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    last_cycle  INTEGER,
+    last_error  TEXT NOT NULL DEFAULT '',
+    error_at    INTEGER,
+    cycles      INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    """Open the database, creating it if needed.
+
+    WAL because the dashboard reads while the runner writes, and the dashboard
+    being slow must never be a reason the hunt stops.
+    """
+    target = Path(path) if path else config.DB_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def rows(conn: sqlite3.Connection, sql: str, args: Iterable[Any] = ()) -> list[dict]:
+    return [dict(r) for r in conn.execute(sql, tuple(args)).fetchall()]
+
+
+def row(conn: sqlite3.Connection, sql: str, args: Iterable[Any] = ()) -> dict | None:
+    found = conn.execute(sql, tuple(args)).fetchone()
+    return dict(found) if found else None
+
+
+def insert(conn: sqlite3.Connection, table: str, data: dict) -> int:
+    keys = list(data)
+    sql = (
+        f"INSERT INTO {table} ({', '.join(keys)}) "
+        f"VALUES ({', '.join('?' for _ in keys)})"
+    )
+    return conn.execute(sql, [data[k] for k in keys]).lastrowid or 0
+
+
+def update(conn: sqlite3.Connection, table: str, data: dict, where: str, args: Iterable[Any]) -> None:
+    sets = ", ".join(f"{k} = ?" for k in data)
+    conn.execute(f"UPDATE {table} SET {sets} WHERE {where}", [*data.values(), *args])
+
+
+def beat(conn: sqlite3.Connection, error: str = "") -> None:
+    """Record that a cycle completed, or that it did not."""
+    conn.execute(
+        "INSERT INTO heartbeat (id, last_cycle, cycles) VALUES (1, ?, 1) "
+        "ON CONFLICT(id) DO UPDATE SET last_cycle = excluded.last_cycle, "
+        "cycles = heartbeat.cycles + 1",
+        (now(),),
+    )
+    if error:
+        conn.execute(
+            "UPDATE heartbeat SET last_error = ?, error_at = ? WHERE id = 1",
+            (error[:1000], now()),
+        )
+
+
+def skip(conn: sqlite3.Connection, reason: str, **fields: Any) -> None:
+    """Record a trade I did not take. Never raises - a failed skip log must not
+    become the reason the cycle dies."""
+    try:
+        insert(conn, "skips", {"at": now(), "reason": reason, **fields})
+    except sqlite3.Error:
+        pass
