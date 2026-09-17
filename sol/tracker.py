@@ -285,15 +285,26 @@ def backfill_balances(conn: sqlite3.Connection, address: str, limit: int = 200) 
     return updated
 
 
-def poll(conn: sqlite3.Connection, address: str) -> dict:
-    """One full read of one target. Raises if any part of it fails.
+def poll(conn: sqlite3.Connection, address: str, *, do_activity: bool = True,
+         do_holdings: bool = True, do_stats: bool = True,
+         periods: tuple[str, ...] = ("7d",)) -> dict:
+    """Read one target. Each part is optional, and each is priced differently.
 
     Ordered by perishability: activity first, because a trigger is worth
-    seconds, while a holdings snapshot that is a minute stale costs nothing.
+    seconds, while a holdings snapshot that is a minute stale costs nothing and
+    profitability moves over days.
+
+    The three are separable because the rate budget is small. A full read -
+    activity, holdings and three periods of stats - costs fourteen weight units
+    against a Free bucket of five, which is a ban rather than a cycle.
     """
-    new_activity = snapshot_activity(conn, address)
-    tokens = snapshot_holdings(conn, address)
-    balanced = backfill_balances(conn, address)
-    periods = snapshot_stats(conn, address)
-    return {"address": address, "new_activity": new_activity, "tokens": tokens,
-            "balances_filled": balanced, "stat_periods": periods}
+    result = {"address": address, "new_activity": 0, "tokens": 0,
+              "balances_filled": 0, "stat_periods": 0}
+    if do_activity:
+        result["new_activity"] = snapshot_activity(conn, address)
+    if do_holdings:
+        result["tokens"] = snapshot_holdings(conn, address)
+        result["balances_filled"] = backfill_balances(conn, address)
+    if do_stats:
+        result["stat_periods"] = snapshot_stats(conn, address, periods=periods)
+    return result

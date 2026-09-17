@@ -79,9 +79,18 @@ FIELDS: tuple[Field, ...] = (
     Field("LIVE_TRADING", "Execution", "bool", False, "Live trading",
           "Off = paper. Every decision still runs and is recorded; only the "
           "submission is skipped. Also needs MEMESOL_ALLOW_LIVE=1."),
-    Field("POLL_SEC", "Execution", "int", 20, "Target poll interval",
-          "How often a target is re-read. Bounded by the GMGN rate limit of "
-          "the plan I am on.", "s"),
+    Field("GMGN_PLAN", "Execution", "text", "free", "GMGN plan",
+          "free / plus / pro. Sets the local rate budget, which refuses a call "
+          "before GMGN does - their refusal is a five-minute ban."),
+    Field("POLL_SEC", "Execution", "int", 20, "Activity poll interval",
+          "How often a target's transactions are re-read. This is the one that "
+          "decides how late I am to a trade.", "s"),
+    Field("HOLDINGS_POLL_SEC", "Execution", "int", 120, "Holdings interval",
+          "How often a target's positions are re-read. Slower than activity: a "
+          "stale holdings snapshot costs nothing.", "s"),
+    Field("STATS_POLL_SEC", "Execution", "int", 900, "Stats interval",
+          "How often a target's profitability is re-read. It moves over days, "
+          "not seconds, and it is the most expensive call I make.", "s"),
     Field("PRICE_POLL_SEC", "Execution", "int", 8, "Position price interval",
           "How often open positions are re-priced. An exit that is late costs "
           "more than a trigger that is late.", "s"),
