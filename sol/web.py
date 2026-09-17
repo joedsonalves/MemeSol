@@ -1,0 +1,644 @@
+"""The dashboard: one page, a JSON endpoint, and the buttons that sell.
+
+`http.server` and no framework, no build step, no bundle. The dashboard must
+never be the reason the bot stops trading, so it is a separate process that
+only reads the database - except for the four things it is allowed to change:
+sell a position, edit a setting, add or pause a target.
+
+It binds to localhost. A trading dashboard on `0.0.0.0` is someone else's sell
+button.
+
+    python -m sol.web        # http://127.0.0.1:8600
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlparse
+
+from . import config, exits, mirror, positions, settings, store, trade, wallets
+from .errors import MemeSolError
+
+_lock = threading.Lock()
+
+
+# --- what the page is told ----------------------------------------------
+
+def latest_holdings(conn: sqlite3.Connection, address: str) -> list[dict]:
+    """The most recent snapshot only - one row per token, never a history dump."""
+    newest = store.row(
+        conn, "SELECT MAX(snapshot_at) AS at FROM target_holdings WHERE address = ?",
+        (address,))
+    if not newest or not newest["at"]:
+        return []
+    return store.rows(
+        conn,
+        "SELECT * FROM target_holdings WHERE address = ? AND snapshot_at = ? "
+        "ORDER BY usd_value DESC", (address, newest["at"]))
+
+
+def latest_stats(conn: sqlite3.Connection, address: str) -> dict:
+    row = store.row(
+        conn,
+        "SELECT * FROM target_stats WHERE address = ? "
+        "ORDER BY snapshot_at DESC, id DESC LIMIT 1", (address,))
+    return row or {}
+
+
+def target_view(conn: sqlite3.Connection, target: dict) -> dict:
+    holdings = latest_holdings(conn, target["address"])
+    stats = latest_stats(conn, target["address"])
+    return {
+        **target,
+        "stats": stats,
+        "holdings": holdings,
+        "totals": {
+            "tokens": len(holdings),
+            "value": sum(h["usd_value"] for h in holdings),
+            "unrealized": sum(h["unrealized_profit"] for h in holdings),
+            "realized": sum(h["realized_profit"] for h in holdings),
+            "buys": sum(h["buys"] for h in holdings),
+            "sells": sum(h["sells"] for h in holdings),
+            "transfer_ins": sum(h["transfer_ins"] for h in holdings),
+            "transfer_outs": sum(h["transfer_outs"] for h in holdings),
+        },
+        "recent": store.rows(
+            conn,
+            "SELECT * FROM target_activity WHERE address = ? "
+            "ORDER BY timestamp DESC LIMIT 25", (target["address"],)),
+    }
+
+
+def state(conn: sqlite3.Connection) -> dict:
+    s = settings.load(conn)
+    live, why = trade.live_allowed(s)
+    open_rows = [positions.mark(conn, p) for p in positions.open_positions(conn)]
+    for row in open_rows:
+        row["trailing_floor"] = (
+            row["peak_price"] * (1 - s.trailing_pct / 100)
+            if row["state"] == "trailing" and s.trailing_pct else 0.0)
+        row["timestop_left_sec"] = (
+            max(0, int(s.timestop_min * 60 - row["age_sec"])) if s.timestop_min else 0)
+    return {
+        "capital": positions.capital(conn, float(s.bankroll_usd)),
+        "live": live,
+        "mode_reason": why,
+        "targets": [target_view(conn, t) for t in wallets.all_targets(conn)],
+        "positions": open_rows,
+        "closed": store.rows(
+            conn,
+            "SELECT * FROM positions WHERE state = 'closed' "
+            "ORDER BY closed_at DESC LIMIT 20"),
+        "skips": mirror.recent_skips(conn, 20),
+        "rules": exits.describe(s),
+        "settings": s.as_dict(),
+        "fields": settings.describe(),
+        "groups": list(settings.GROUPS),
+        "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
+        "now": store.now(),
+    }
+
+
+# --- the page ------------------------------------------------------------
+
+PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MemeSol</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg:#f5f6f8; --card:#fff; --line:#e4e7ec; --text:#141922; --dim:#6b7583;
+    --up:#0f7a45; --down:#c0392b; --warn:#b26a00; --accent:#6d3bd6; --accent-soft:#f1ecfd;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg:#0d1117; --card:#151b23; --line:#262d38; --text:#e6edf3; --dim:#8b949e;
+    --up:#3fb950; --down:#f85149; --warn:#d29922; --accent:#a371f7; --accent-soft:#1d1a2e;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:13px/1.5 var(--mono); }
+  .wrap { max-width:1280px; margin:0 auto; padding:20px 16px 72px; }
+  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  h1 { font-size:18px; margin:0; letter-spacing:.06em; }
+  h1 span { color:var(--accent); }
+  h2 { font-size:13px; margin:26px 0 10px; letter-spacing:.1em; text-transform:uppercase;
+       color:var(--dim); font-weight:600; }
+  .grow { flex:1; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line);
+           background:var(--card); color:var(--text); border-radius:7px;
+           padding:5px 10px; }
+  button:hover { border-color:var(--accent); }
+  button.sell { border-color:var(--down); color:var(--down); font-weight:600; }
+  button.sell:hover { background:var(--down); color:#fff; }
+  button.ghost { color:var(--dim); padding:4px 7px; font-size:11px; }
+  .pill { border-radius:999px; padding:3px 10px; font-size:11px; border:1px solid var(--line);
+          letter-spacing:.04em; }
+  .pill.live { background:var(--down); color:#fff; border-color:var(--down); }
+  .pill.paper { background:var(--accent-soft); color:var(--accent); border-color:transparent; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:11px; padding:12px 14px; }
+  .card .k { color:var(--dim); font-size:11px; letter-spacing:.06em; text-transform:uppercase; }
+  .card .v { font-size:19px; margin-top:4px; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; background:var(--card);
+          border:1px solid var(--line); border-radius:11px; overflow:hidden; }
+  th, td { text-align:right; padding:8px 10px; border-bottom:1px solid var(--line);
+           font-variant-numeric:tabular-nums; white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:600; font-size:11px; letter-spacing:.06em;
+       text-transform:uppercase; }
+  tr:last-child td { border-bottom:none; }
+  tbody tr:hover { background:var(--accent-soft); }
+  .up { color:var(--up); } .down { color:var(--down); } .dim { color:var(--dim); }
+  .warn { color:var(--warn); }
+  .tag { font-size:10px; border:1px solid var(--line); border-radius:5px; padding:1px 5px;
+         color:var(--dim); margin-left:6px; }
+  .tag.armed { color:var(--accent); border-color:var(--accent); }
+  .scroll { overflow-x:auto; }
+  form.settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+                  gap:12px; }
+  .field { background:var(--card); border:1px solid var(--line); border-radius:9px; padding:10px 12px; }
+  .field label { display:block; font-size:11px; color:var(--dim); text-transform:uppercase;
+                 letter-spacing:.06em; margin-bottom:5px; }
+  .field input[type=text], .field input[type=number] {
+      width:100%; font:inherit; padding:5px 7px; border-radius:6px;
+      border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  .field .help { font-size:11px; color:var(--dim); margin-top:5px; line-height:1.45; }
+  .field .off { color:var(--warn); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .empty { color:var(--dim); padding:14px; background:var(--card);
+           border:1px dashed var(--line); border-radius:11px; }
+  .bar { height:5px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:7px; }
+  .bar > i { display:block; height:100%; background:var(--accent); }
+  #toast { position:fixed; right:16px; bottom:16px; background:var(--card);
+           border:1px solid var(--accent); border-radius:9px; padding:9px 13px;
+           opacity:0; transition:opacity .2s; max-width:340px; }
+  #toast.on { opacity:1; }
+  @media (max-width:640px){ .wrap{padding:14px 12px 60px} h1{font-size:16px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Meme<span>Sol</span></h1>
+    <span id="mode" class="pill paper">paper</span>
+    <span id="beat" class="dim"></span>
+    <span class="grow"></span>
+    <button class="ghost" onclick="toggleTheme()">theme</button>
+    <button class="ghost" onclick="load()">refresh</button>
+  </header>
+
+  <div class="cards" id="capital"></div>
+
+  <h2>My positions</h2>
+  <div id="positions"></div>
+
+  <h2>Exit rules</h2>
+  <div class="scroll"><table id="rules"></table></div>
+
+  <h2>Targets</h2>
+  <div id="targets"></div>
+
+  <h2>Settings</h2>
+  <div id="settings"></div>
+
+  <h2>Refused trades</h2>
+  <div id="skips"></div>
+
+  <h2>Closed positions</h2>
+  <div id="closed"></div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let S = null;
+
+const usd = (v, d = 2) => (v < 0 ? "-$" : "$") + Math.abs(Number(v) || 0)
+    .toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = (v) => (Number(v) >= 0 ? "+" : "") + (Number(v) || 0).toFixed(1) + "%";
+const sign = (v) => Number(v) > 0 ? "up" : Number(v) < 0 ? "down" : "dim";
+const qty = (v) => {
+  v = Number(v) || 0;
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (v >= 1e3) return (v / 1e3).toFixed(2) + "K";
+  return v.toFixed(v < 1 ? 6 : 2);
+};
+const ago = (t) => {
+  if (!t) return "-";
+  const s = Math.max(0, S.now - t);
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  if (s < 86400) return Math.floor(s / 3600) + "h";
+  return Math.floor(s / 86400) + "d";
+};
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g,
+    c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const short = (a) => a ? a.slice(0, 4) + "…" + a.slice(-4) : "-";
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("on");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("on"), 3200);
+}
+
+function toggleTheme() {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+  try { localStorage.setItem("memesol-theme", dark ? "light" : "dark"); } catch (e) {}
+}
+try {
+  const saved = localStorage.getItem("memesol-theme");
+  if (saved) document.documentElement.setAttribute("data-theme", saved);
+  else if (matchMedia("(prefers-color-scheme: dark)").matches)
+    document.documentElement.setAttribute("data-theme", "dark");
+} catch (e) {}
+
+async function post(path, body) {
+  const response = await fetch(path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.error) throw new Error(data.error || ("HTTP " + response.status));
+  return data;
+}
+
+async function sell(id, percent, symbol) {
+  const what = percent === 100 ? "all of" : percent + "% of";
+  if (!confirm("Sell " + what + " " + symbol + "?")) return;
+  try {
+    await post("/api/sell", { position_id: id, percent });
+    toast("Sold " + what + " " + symbol);
+    load();
+  } catch (e) { toast("Could not sell: " + e.message); }
+}
+
+function renderCapital() {
+  const c = S.capital;
+  $("mode").className = "pill " + (S.live ? "live" : "paper");
+  $("mode").textContent = S.live ? "LIVE" : "paper";
+  $("mode").title = S.mode_reason || "";
+  const beat = S.heartbeat || {};
+  $("beat").innerHTML = beat.last_cycle
+    ? "cycle " + ago(beat.last_cycle) + " ago · " + (beat.cycles || 0) + " total"
+      + (beat.last_error ? ' <span class="down">· ' + esc(beat.last_error.slice(0, 90)) + "</span>" : "")
+    : '<span class="warn">the runner has not completed a cycle yet</span>';
+
+  const deployedPct = c.bankroll ? Math.min(100, c.deployed / c.bankroll * 100) : 0;
+  $("capital").innerHTML = [
+    ['Bankroll', usd(c.bankroll, 0), ''],
+    ['Deployed', usd(c.deployed), '<div class="bar"><i style="width:' + deployedPct + '%"></i></div>'],
+    ['Free', usd(c.free), ''],
+    ['Open value', usd(c.open_value), ''],
+    ['Unrealized', '<span class="' + sign(c.unrealized) + '">' + usd(c.unrealized) + '</span>', ''],
+    ['Realized', '<span class="' + sign(c.realized_total) + '">' + usd(c.realized_total) + '</span>', ''],
+    ['Spent 24h', usd(c.spent_24h), ''],
+    ['Open', c.open_count, ''],
+  ].map(([k, v, extra]) =>
+    '<div class="card"><div class="k">' + k + '</div><div class="v">' + v + '</div>' + extra + '</div>'
+  ).join("");
+}
+
+function renderPositions() {
+  if (!S.positions.length) {
+    $("positions").innerHTML = '<div class="empty">No open positions. '
+      + 'The bot opens one when a target buys something new.</div>';
+    return;
+  }
+  const rows = S.positions.map(p => {
+    const armed = p.state === "trailing";
+    const exit = armed
+      ? 'trailing from ' + Number(p.peak_price).toPrecision(4)
+        + ' · floor ' + (p.trailing_floor ? Number(p.trailing_floor).toPrecision(4) : "off")
+        + ' · ' + pct(-p.peak_drawdown_pct) + ' from peak'
+      : 'waiting for the stop-win';
+    const timestop = p.timestop_left_sec
+      ? ' · time-stop in ' + Math.ceil(p.timestop_left_sec / 60) + 'm' : '';
+    return '<tr>'
+      + '<td><b>' + esc(p.symbol || short(p.token_address)) + '</b>'
+        + (armed ? '<span class="tag armed">trailing</span>' : '')
+        + (p.paper ? '<span class="tag">paper</span>' : '')
+        + '<div class="dim">' + esc(exit) + esc(timestop) + '</div></td>'
+      + '<td>' + qty(p.qty) + '</td>'
+      + '<td>' + Number(p.entry_price).toPrecision(4) + '</td>'
+      + '<td>' + Number(p.price_now).toPrecision(4) + '</td>'
+      + '<td>' + usd(p.entry_cost_usd) + '</td>'
+      + '<td>' + usd(p.value_usd) + '</td>'
+      + '<td class="' + sign(p.pnl_usd) + '">' + usd(p.pnl_usd) + '</td>'
+      + '<td class="' + sign(p.pnl_pct) + '">' + pct(p.pnl_pct) + '</td>'
+      + '<td class="dim">' + ago(p.opened_at) + '<div class="dim">'
+        + (p.source_address ? 'from ' + short(p.source_address) : '') + '</div></td>'
+      + '<td class="row">'
+        + [25, 50, 75].map(n => '<button class="ghost" onclick="sell(' + p.id + ',' + n
+            + ',\'' + esc(p.symbol || 'this') + '\')">' + n + '%</button>').join("")
+        + '<button class="sell" onclick="sell(' + p.id + ',100,\''
+          + esc(p.symbol || 'this') + '\')">SELL</button>'
+      + '</td></tr>';
+  }).join("");
+  $("positions").innerHTML = '<div class="scroll"><table><thead><tr>'
+    + ['Token', 'Qty', 'Entry', 'Now', 'Cost', 'Value', 'P&L', 'P&L %', 'Age', '']
+        .map(h => '<th>' + h + '</th>').join("")
+    + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+function renderRules() {
+  $("rules").innerHTML = '<thead><tr><th>Rule</th><th>Setting</th><th>Note</th></tr></thead><tbody>'
+    + S.rules.map(r => '<tr><td>' + esc(r.rule) + '</td><td class="'
+        + (r.on ? '' : 'warn') + '">' + esc(r.value) + '</td><td class="dim">'
+        + esc(r.note) + '</td></tr>').join("")
+    + '</tbody></table>';
+}
+
+function renderTargets() {
+  if (!S.targets.length) {
+    $("targets").innerHTML = '<div class="empty">No targets yet.</div>' + targetForm();
+    return;
+  }
+  $("targets").innerHTML = S.targets.map(t => {
+    const st = t.stats || {}, tot = t.totals;
+    const cards = [
+      ['Realized ' + (st.period || ''), '<span class="' + sign(st.realized_profit) + '">'
+        + usd(st.realized_profit || 0, 0) + '</span>'],
+      ['P&L ratio', st.pnl ? pct(st.pnl * 100) : '-'],
+      ['Win rate', st.winrate != null ? (st.winrate * 100).toFixed(0) + '%' : '-'],
+      ['Buys / sells', (st.buys || 0) + ' / ' + (st.sells || 0)],
+      ['Avg hold', st.avg_hold_sec ? (st.avg_hold_sec / 3600).toFixed(1) + 'h' : '-'],
+      ['SOL left', st.native_balance ? Number(st.native_balance).toFixed(1) : '-'],
+      ['Holding now', usd(tot.value, 0)],
+      ['Unrealized', '<span class="' + sign(tot.unrealized) + '">' + usd(tot.unrealized, 0) + '</span>'],
+    ].map(([k, v]) => '<div class="card"><div class="k">' + k + '</div><div class="v">'
+        + v + '</div></div>').join("");
+
+    const holdings = tot.tokens ? '<div class="scroll"><table><thead><tr>'
+      + ['Token', 'Quantity held', 'Value', 'Cost', 'Realized', 'Unrealized', 'Total P&L',
+         'Buys', 'Sells', 'Xfer in', 'Xfer out', 'Last']
+          .map(h => '<th>' + h + '</th>').join("")
+      + '</tr></thead><tbody>' + t.holdings.map(h => '<tr>'
+        + '<td><b>' + esc(h.symbol || short(h.token_address)) + '</b>'
+          + (h.is_honeypot === 1 ? '<span class="tag down">honeypot</span>' : '')
+          + (h.launchpad ? '<span class="tag">' + esc(h.launchpad) + '</span>' : '') + '</td>'
+        + '<td>' + qty(h.balance) + '</td>'
+        + '<td>' + usd(h.usd_value, 0) + '</td>'
+        + '<td>' + usd(h.accu_cost, 0) + '</td>'
+        + '<td class="' + sign(h.realized_profit) + '">' + usd(h.realized_profit, 0) + '</td>'
+        + '<td class="' + sign(h.unrealized_profit) + '">' + usd(h.unrealized_profit, 0) + '</td>'
+        + '<td class="' + sign(h.total_profit) + '">' + usd(h.total_profit, 0)
+          + ' <span class="dim">' + (h.total_profit_pnl ? pct(h.total_profit_pnl * 100) : '') + '</span></td>'
+        + '<td>' + h.buys + '</td><td>' + h.sells + '</td>'
+        + '<td class="dim">' + h.transfer_ins + '</td><td class="dim">' + h.transfer_outs + '</td>'
+        + '<td class="dim">' + ago(h.last_active_at) + '</td>'
+        + '</tr>').join("") + '</tbody></table></div>'
+      : '<div class="empty">No holdings snapshot yet - the runner has not read this target.</div>';
+
+    const flow = t.recent.length ? '<div class="scroll"><table><thead><tr>'
+      + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fraction']
+          .map(h => '<th>' + h + '</th>').join("")
+      + '</tr></thead><tbody>' + t.recent.map(a => '<tr>'
+        + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
+        + '<td class="' + (a.event_type === 'buy' ? 'up' : a.event_type === 'sell' ? 'down' : 'dim')
+          + '">' + esc(a.event_type) + '</td>'
+        + '<td>' + esc(a.symbol || short(a.token_address)) + '</td>'
+        + '<td>' + qty(a.token_amount) + '</td>'
+        + '<td>' + usd(a.cost_usd, 0) + '</td>'
+        + '<td>' + (a.price_usd ? Number(a.price_usd).toPrecision(4) : '-') + '</td>'
+        + '<td class="dim">' + (a.fraction != null ? (a.fraction * 100).toFixed(0) + '%' : '-') + '</td>'
+        + '</tr>').join("") + '</tbody></table></div>'
+      : '<div class="empty">No activity recorded yet.</div>';
+
+    return '<div class="card" style="margin-bottom:16px">'
+      + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>'
+      + '<span class="dim">' + esc(t.address) + '</span>'
+      + '<span class="tag">' + esc(t.mirror_mode) + '</span>'
+      + (st.tags ? '<span class="tag">' + esc(st.tags) + '</span>' : '')
+      + (t.active ? '' : '<span class="tag warn">paused</span>')
+      + '<span class="grow"></span>'
+      + '<button class="ghost" onclick="pause(\'' + t.address + '\',' + (t.active ? 'false' : 'true')
+        + ')">' + (t.active ? 'pause' : 'resume') + '</button>'
+      + '<button class="ghost" onclick="removeTarget(\'' + t.address + '\')">remove</button>'
+      + '</div>'
+      + (t.note ? '<div class="dim" style="margin:6px 0 10px">' + esc(t.note) + '</div>' : '')
+      + '<div class="cards" style="margin:12px 0">' + cards + '</div>'
+      + '<div class="k dim">Tokens it holds, with quantity and counts</div>'
+      + holdings
+      + '<div class="k dim" style="margin-top:12px">Recent flow</div>'
+      + flow
+      + '</div>';
+  }).join("") + targetForm();
+}
+
+function targetForm() {
+  return '<div class="card"><div class="k">Track another wallet</div>'
+    + '<div class="row" style="margin-top:8px">'
+    + '<input id="new-address" type="text" placeholder="Solana address" '
+      + 'style="flex:2;min-width:240px;font:inherit;padding:6px 8px;border-radius:6px;'
+      + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
+    + '<input id="new-label" type="text" placeholder="label" '
+      + 'style="flex:1;min-width:110px;font:inherit;padding:6px 8px;border-radius:6px;'
+      + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
+    + '<input id="new-alloc" type="number" placeholder="allocation $ (0 = none)" '
+      + 'style="flex:1;min-width:110px;font:inherit;padding:6px 8px;border-radius:6px;'
+      + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
+    + '<button onclick="addTarget()">add</button></div></div>';
+}
+
+async function addTarget() {
+  try {
+    await post("/api/targets/add", {
+      address: $("new-address").value.trim(),
+      label: $("new-label").value.trim(),
+      allocation_usd: Number($("new-alloc").value || 0),
+    });
+    toast("Target added"); load();
+  } catch (e) { toast(e.message); }
+}
+async function pause(address, active) {
+  try { await post("/api/targets/pause", { address, active }); load(); }
+  catch (e) { toast(e.message); }
+}
+async function removeTarget(address) {
+  if (!confirm("Stop tracking " + short(address) + "? Its history stays.")) return;
+  try { await post("/api/targets/remove", { address }); toast("Removed"); load(); }
+  catch (e) { toast(e.message); }
+}
+
+function renderSettings() {
+  const byGroup = {};
+  S.fields.forEach(f => (byGroup[f.group] = byGroup[f.group] || []).push(f));
+  $("settings").innerHTML = S.groups.map(group =>
+    '<div class="k dim" style="margin:14px 0 8px">' + esc(group) + '</div>'
+    + '<form class="settings">' + byGroup[group].map(f => {
+      const value = S.settings[f.key];
+      const isOff = f.off_at_zero && !Number(value);
+      const input = f.kind === "bool"
+        ? '<input type="checkbox" id="set-' + f.key + '"' + (value ? " checked" : "") + '>'
+        : '<input type="' + (f.kind === "text" ? "text" : "number") + '" step="any" id="set-'
+          + f.key + '" value="' + esc(value) + '">';
+      return '<div class="field"><label>' + esc(f.label)
+        + (f.unit ? ' <span class="dim">(' + esc(f.unit) + ')</span>' : '')
+        + (isOff ? ' <span class="off">• off</span>' : '') + '</label>'
+        + input + '<div class="help">' + esc(f.help) + '</div></div>';
+    }).join("") + '</form>'
+  ).join("") + '<div class="row" style="margin-top:14px">'
+    + '<button onclick="saveSettings()">save settings</button>'
+    + '<span class="dim">takes effect on the next cycle — no restart</span></div>';
+}
+
+async function saveSettings() {
+  const payload = {};
+  S.fields.forEach(f => {
+    const el = $("set-" + f.key);
+    if (!el) return;
+    payload[f.key] = f.kind === "bool" ? (el.checked ? 1 : 0) : el.value;
+  });
+  try {
+    const result = await post("/api/settings", payload);
+    toast(result.changed.length ? "Saved: " + result.changed.join(", ") : "Nothing changed");
+    load();
+  } catch (e) { toast(e.message); }
+}
+
+function renderSkips() {
+  $("skips").innerHTML = S.skips.length
+    ? '<div class="scroll"><table><thead><tr>'
+      + ['When', 'Reason', 'Token', 'Detail'].map(h => '<th>' + h + '</th>').join("")
+      + '</tr></thead><tbody>' + S.skips.map(s => '<tr>'
+        + '<td class="dim">' + ago(s.at) + ' ago</td>'
+        + '<td class="warn">' + esc(s.reason) + '</td>'
+        + '<td>' + esc(s.symbol || short(s.token_address)) + '</td>'
+        + '<td class="dim">' + esc(s.detail) + '</td></tr>').join("")
+      + '</tbody></table></div>'
+    : '<div class="empty">Nothing refused yet. This table is the record of what my rules cost me.</div>';
+}
+
+function renderClosed() {
+  $("closed").innerHTML = S.closed.length
+    ? '<div class="scroll"><table><thead><tr>'
+      + ['Token', 'Reason', 'Cost', 'Proceeds', 'P&L', 'Held', 'Closed']
+          .map(h => '<th>' + h + '</th>').join("")
+      + '</tr></thead><tbody>' + S.closed.map(p => '<tr>'
+        + '<td>' + esc(p.symbol || short(p.token_address)) + (p.paper ? '<span class="tag">paper</span>' : '') + '</td>'
+        + '<td>' + esc(p.exit_reason) + '</td>'
+        + '<td>' + usd(p.initial_cost_usd || 0) + '</td>'
+        + '<td>' + usd(p.proceeds_usd) + '</td>'
+        + '<td class="' + sign(p.realized_pnl) + '">' + usd(p.realized_pnl) + '</td>'
+        + '<td class="dim">' + (p.closed_at && p.opened_at
+            ? Math.round((p.closed_at - p.opened_at) / 60) + 'm' : '-') + '</td>'
+        + '<td class="dim">' + ago(p.closed_at) + ' ago</td></tr>').join("")
+      + '</tbody></table></div>'
+    : '<div class="empty">Nothing closed yet.</div>';
+}
+
+async function load() {
+  try {
+    const response = await fetch("/api/state");
+    S = await response.json();
+    renderCapital(); renderPositions(); renderRules();
+    renderTargets(); renderSettings(); renderSkips(); renderClosed();
+  } catch (e) { toast("Could not reach the dashboard server: " + e.message); }
+}
+
+load();
+setInterval(load, 8000);
+</script>
+</body>
+</html>
+"""
+
+
+# --- the server ----------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MemeSol"
+
+    def log_message(self, *args: Any) -> None:      # keep the console for the bot
+        pass
+
+    def _send(self, code: int, body: bytes, content_type: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, payload: dict, code: int = 200) -> None:
+        self._send(code, json.dumps(payload, default=str).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/api/state":
+            with _lock:
+                self._json(state(self.server.conn))
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self._json({"error": "bad JSON"}, 400)
+            return
+
+        conn = self.server.conn
+        try:
+            with _lock:
+                if path == "/api/sell":
+                    s = settings.load(conn)
+                    result = trade.sell(
+                        conn, int(payload["position_id"]), s,
+                        reason="manual", percent=int(payload.get("percent", 100)))
+                    self._json({"ok": True, "position": result}, 200 if result else 404)
+                elif path == "/api/settings":
+                    self._json({"ok": True, "changed": settings.save(conn, payload)})
+                elif path == "/api/targets/add":
+                    wallets.add(conn, payload.get("address", ""),
+                                label=payload.get("label", ""),
+                                allocation_usd=float(payload.get("allocation_usd") or 0))
+                    self._json({"ok": True})
+                elif path == "/api/targets/pause":
+                    wallets.set_active(conn, payload["address"], bool(payload.get("active")))
+                    self._json({"ok": True})
+                elif path == "/api/targets/remove":
+                    wallets.remove(conn, payload["address"])
+                    self._json({"ok": True})
+                else:
+                    self._json({"error": "not found"}, 404)
+        except MemeSolError as exc:
+            self._json({"error": str(exc)}, 400)
+        except (KeyError, ValueError, TypeError) as exc:
+            self._json({"error": f"bad request: {exc}"}, 400)
+
+
+def serve(host: str | None = None, port: int | None = None) -> None:
+    host = host or config.HOST
+    port = port or config.PORT
+    conn = store.connect()
+    wallets.ensure_seed(conn)
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.conn = conn                       # one connection, guarded by _lock
+    print(f"MemeSol dashboard on http://{host}:{port}")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+
+
+if __name__ == "__main__":
+    serve()
