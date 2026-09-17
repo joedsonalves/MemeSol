@@ -46,7 +46,8 @@ def open_position(conn: sqlite3.Connection, *, token_address: str, symbol: str,
         "source_address": source_address, "source_tx_hash": source_tx_hash,
         "target_price": float(target_price or 0), "signal_at": signal_at,
         "qty": float(qty), "entry_price": float(entry_price),
-        "entry_cost_usd": float(entry_cost_usd), "opened_at": at,
+        "entry_cost_usd": float(entry_cost_usd),
+        "initial_cost_usd": float(entry_cost_usd), "opened_at": at,
         "state": "open", "peak_price": float(entry_price),
         "last_price": float(entry_price), "last_priced_at": at,
         "paper": 1 if paper else 0, "order_id": order_id,
@@ -181,10 +182,7 @@ def capital(conn: sqlite3.Connection, bankroll: float) -> dict[str, Any]:
     realized = store.row(
         conn, "SELECT COALESCE(SUM(realized_pnl), 0) AS total FROM positions")["total"]
     day_ago = store.now() - 86400
-    spent_today = store.row(
-        conn,
-        "SELECT COALESCE(SUM(entry_cost_usd), 0) AS total FROM positions "
-        "WHERE opened_at >= ?", (day_ago,))["total"]
+    spent_today = spent_since(conn, day_ago)
     return {
         "bankroll": bankroll,
         "deployed": deployed,
@@ -198,7 +196,13 @@ def capital(conn: sqlite3.Connection, bankroll: float) -> dict[str, Any]:
 
 
 def spent_since(conn: sqlite3.Connection, since: int) -> float:
+    """What was actually spent in the window, for the daily cap.
+
+    Reads `initial_cost_usd`, never `entry_cost_usd`: the latter is reduced by
+    every partial sell, so summing it would make the day's spending shrink each
+    time I took profit and quietly let me spend past the cap.
+    """
     return store.row(
         conn,
-        "SELECT COALESCE(SUM(entry_cost_usd), 0) AS total FROM positions "
+        "SELECT COALESCE(SUM(initial_cost_usd), 0) AS total FROM positions "
         "WHERE opened_at >= ?", (since,))["total"]
