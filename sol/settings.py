@@ -63,6 +63,10 @@ FIELDS: tuple[Field, ...] = (
     Field("MAX_SIGNAL_AGE_SEC", "Entry", "int", 120, "Max signal age",
           "Drop a trigger older than this instead of chasing it. Copying late "
           "is worse than not copying. 0 = never drop.", "s"),
+    Field("MIN_TARGET_BUY_USD", "Entry", "float", 150.0, "Min conviction",
+          "Only copy a buy where the target itself spent at least this much. A "
+          "wallet putting $20 into something is not telling me the same thing "
+          "as one putting $2,000 in. 0 = copy every size.", "$"),
     Field("MIN_LIQUIDITY_USD", "Entry", "float", 5000.0, "Min liquidity",
           "Refuse a token thinner than this - I have to be able to sell it "
           "again. 0 = no floor.", "$"),

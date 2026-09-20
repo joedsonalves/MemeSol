@@ -43,6 +43,22 @@ def test_a_fresh_buy_becomes_a_trigger(conn):
     assert triggers[0].ticket_usd == 50.0
 
 
+def test_a_small_buy_is_below_the_conviction_floor(conn):
+    add_event(conn, cost=20.0)
+    assert mirror.scan(conn, make_settings(min_target_buy_usd=150), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "below_conviction"
+
+
+def test_a_big_buy_clears_the_conviction_floor(conn):
+    add_event(conn, cost=2000.0)
+    assert len(mirror.scan(conn, make_settings(min_target_buy_usd=150), check_safety=False)) == 1
+
+
+def test_a_conviction_floor_of_zero_copies_every_size(conn):
+    add_event(conn, cost=1.0)
+    assert len(mirror.scan(conn, make_settings(min_target_buy_usd=0), check_safety=False)) == 1
+
+
 def test_a_transfer_in_is_never_copied(conn):
     # An airdrop looks exactly like a buy in the stream and means nothing.
     add_event(conn, event_type="transferIn")

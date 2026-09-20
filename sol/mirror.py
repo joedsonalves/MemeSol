@@ -140,6 +140,15 @@ def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list
                     f"{age}s old, limit {s.max_signal_age_sec}s")
             continue
 
+        # How much the target itself put in. Size is the cheapest proxy for
+        # conviction I have: the same wallet risking $20 and risking $2,000 is
+        # not making the same statement, and only one of them is worth copying.
+        if s.min_target_buy_usd and event["cost_usd"] < s.min_target_buy_usd:
+            _refuse(conn, event, "below_conviction",
+                    f"the target spent ${event['cost_usd']:,.2f}, "
+                    f"floor ${s.min_target_buy_usd:,.0f}")
+            continue
+
         if event["token_address"] in held:
             _refuse(conn, event, "already_holding",
                     "newest_buy does not scale into a position it already has")
