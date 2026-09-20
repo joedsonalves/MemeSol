@@ -23,7 +23,59 @@ from . import store
 from .errors import MemeSolError
 
 MODES = ("newest_buy", "follow_exit", "proportional")
+
+#: What each mode actually does, in the order a decision gets made: how I get
+#: in, how I get out, and what it is for. These strings are the tooltip on the
+#: dashboard, so they are written for someone deciding, not documenting.
+MODE_HELP = {
+    "newest_buy":
+        "IN: one stake when the target buys a token it did not hold. "
+        "OUT: entirely mine - the stop-win, trailing stop, stop-loss and "
+        "time-stop. The target is only a source of entries; what happens after "
+        "is my strategy. Needs at least one exit rule switched on, or the sell "
+        "button is the only way out.",
+    "follow_exit":
+        "IN: the same one stake on a new buy. "
+        "OUT: mine, plus one thing from the target - when it leaves a token "
+        "completely, I leave completely. It does not copy the trimming along "
+        "the way, only the final exit. A middle ground: my exits still run, "
+        "but I can never be left holding something the target has abandoned.",
+    "proportional":
+        "IN: one stake on a new buy, and every later scale-in copied at the "
+        "same fraction - funded by the operation's own idle cash, never a new "
+        "stake. "
+        "OUT: the same fraction it sells. It sells 25% of what it held, I sell "
+        "25% of what I hold. My own exit rules still run underneath, so a "
+        "stop-loss can still save me if the target rides one to zero. This is "
+        "full mimicry.",
+}
 SHIPPED_MODES = ("newest_buy", "follow_exit", "proportional")
+
+#: What each mode actually does, in the order a decision gets made: how I get
+#: in, how I get out, and what it is for. These strings are the tooltip on the
+#: dashboard, so they are written for someone deciding, not documenting.
+MODE_HELP = {
+    "newest_buy":
+        "IN: one stake when the target buys a token it did not hold. "
+        "OUT: entirely mine - the stop-win, trailing stop, stop-loss and "
+        "time-stop. The target is only a source of entries; what happens after "
+        "is my strategy. Needs at least one exit rule switched on, or the sell "
+        "button is the only way out.",
+    "follow_exit":
+        "IN: the same one stake on a new buy. "
+        "OUT: mine, plus one thing from the target - when it leaves a token "
+        "completely, I leave completely. It does not copy the trimming along "
+        "the way, only the final exit. A middle ground: my exits still run, "
+        "but I can never be left holding something the target has abandoned.",
+    "proportional":
+        "IN: one stake on a new buy, and every later scale-in copied at the "
+        "same fraction - funded by the operation's own idle cash, never a new "
+        "stake. "
+        "OUT: the same fraction it sells. It sells 25% of what it held, I sell "
+        "25% of what I hold. My own exit rules still run underneath, so a "
+        "stop-loss can still save me if the target rides one to zero. This is "
+        "full mimicry.",
+}
 
 #: The first target, from a wallet I picked by hand off its own record.
 SEED = (

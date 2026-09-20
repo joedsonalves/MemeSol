@@ -122,6 +122,7 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
         "flow": flow(conn, target["address"], "trades", 25),
         "flow_counts": flow_counts(conn, target["address"]),
         "modes": list(wallets.MODES),
+        "mode_help": dict(wallets.MODE_HELP),
     }
 
 
@@ -226,6 +227,9 @@ PAGE = r"""<!doctype html>
   .field { background:var(--card); border:1px solid var(--line); border-radius:9px; padding:10px 12px; }
   .field label { display:block; font-size:11px; color:var(--dim); text-transform:uppercase;
                  letter-spacing:.06em; margin-bottom:5px; }
+  .field select { width:100%; font:inherit; padding:5px 7px; border-radius:6px;
+                  border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  .field label { display:flex; align-items:center; }
   .field input[type=text], .field input[type=number] {
       width:100%; font:inherit; padding:5px 7px; border-radius:6px;
       border:1px solid var(--line); background:var(--bg); color:var(--text); }
@@ -237,6 +241,20 @@ PAGE = r"""<!doctype html>
            border:1px dashed var(--line); border-radius:11px; }
   .bar { height:5px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:7px; }
   .bar > i { display:block; height:100%; background:var(--accent); }
+  .info { display:inline-flex; width:15px; height:15px; border-radius:50%;
+          border:1px solid var(--line); color:var(--dim); font-size:10px;
+          font-style:italic; align-items:center; justify-content:center;
+          cursor:help; position:relative; vertical-align:middle; margin-left:5px;
+          flex:none; }
+  .info:hover { border-color:var(--accent); color:var(--accent); }
+  .info .tip { display:none; position:absolute; bottom:135%; left:-8px;
+               width:290px; max-width:70vw; background:var(--card);
+               border:1px solid var(--accent); border-radius:9px;
+               padding:9px 11px; font-size:11px; font-style:normal;
+               line-height:1.55; color:var(--text); text-align:left; z-index:60;
+               box-shadow:0 10px 28px rgba(0,0,0,.22); white-space:normal; }
+  .info:hover .tip { display:block; }
+  .info.right .tip { left:auto; right:-8px; }
   .warn-box { background:var(--card); border:1px solid var(--warn);
               border-left:4px solid var(--warn); border-radius:9px;
               padding:11px 14px; margin-bottom:12px; }
@@ -311,6 +329,14 @@ const ago = (t) => {
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g,
     c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const short = (a) => a ? a.slice(0, 4) + "…" + a.slice(-4) : "-";
+
+// Every setting and control gets one of these. 26 fields with their help text
+// permanently on screen is a wall nobody reads; the same text behind a hover
+// is there at the moment the question is actually being asked.
+function info(text, align) {
+  return '<span class="info' + (align === 'right' ? ' right' : '') + '">i'
+    + '<span class="tip">' + esc(text) + '</span></span>';
+}
 
 function toast(message) {
   const el = $("toast");
@@ -502,6 +528,8 @@ function renderTargets() {
     return '<div class="card" style="margin-bottom:16px">'
       + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>'
       + '<span class="dim">' + esc(t.address) + '</span>'
+      + info((t.modes || []).map(m => m.toUpperCase() + ' \u2014 '
+          + ((t.mode_help || {})[m] || '')).join('\n\n'))
       + '<select onchange="setMode(&quot;' + t.address + '&quot;, this.value)" '
         + 'style="font:inherit;font-size:11px;padding:2px 6px;border-radius:6px;'
         + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
@@ -648,12 +676,16 @@ function renderSettings() {
       const isOff = f.off_at_zero && !Number(value);
       const input = f.kind === "bool"
         ? '<input type="checkbox" id="set-' + f.key + '"' + (value ? " checked" : "") + '>'
+        : f.kind === "choice"
+        ? '<select id="set-' + f.key + '">' + (f.choices || []).map(c =>
+            '<option value="' + esc(c) + '"' + (String(value) === c ? ' selected' : '')
+            + '>' + esc(c) + '</option>').join("") + '</select>'
         : '<input type="' + (f.kind === "text" ? "text" : "number") + '" step="any" id="set-'
           + f.key + '" value="' + esc(value) + '">';
       return '<div class="field"><label>' + esc(f.label)
         + (f.unit ? ' <span class="dim">(' + esc(f.unit) + ')</span>' : '')
-        + (isOff ? ' <span class="off">• off</span>' : '') + '</label>'
-        + input + '<div class="help">' + esc(f.help) + '</div></div>';
+        + (isOff ? ' <span class="off">• off</span>' : '')
+        + info(f.help) + '</label>' + input + '</div>';
     }).join("") + '</form>'
   ).join("") + '<div class="row" style="margin-top:14px">'
     + '<button onclick="saveSettings()">save settings</button>'
