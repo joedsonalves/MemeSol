@@ -71,6 +71,32 @@ def _refuse(conn: sqlite3.Connection, event: dict, reason: str, detail: str = ""
     _mark_handled(conn, event)
 
 
+def _who_holds(conn: sqlite3.Connection, event: dict, now: int) -> str:
+    """Say who already holds this token, so the skip log is not misleading.
+
+    The refusal used to claim the position had been opened "earlier in this
+    cycle", which is only one of the two ways it happens - and the other one,
+    a different target having bought the same coin days ago, is the case I
+    would actually be trying to understand when reading this line back.
+    """
+    existing = store.row(
+        conn,
+        "SELECT id, source_address, opened_at FROM positions "
+        "WHERE token_address = ? AND state IN ('open', 'trailing') "
+        "ORDER BY opened_at LIMIT 1", (event["token_address"],))
+    if not existing:
+        return "a position in this token was opened earlier in this cycle"
+
+    owner = wallets.get(conn, existing["source_address"]) or {}
+    label = owner.get("label") or (existing["source_address"][:6] or "an earlier signal")
+    age = max(0, now - existing["opened_at"])
+    when = f"{age // 3600}h ago" if age >= 3600 else f"{age // 60}m ago" if age >= 60 else "just now"
+    if existing["source_address"] == event["address"]:
+        return f"I already hold this from the same target (#{existing['id']}, opened {when})"
+    return (f"I already hold this from {label} (#{existing['id']}, opened {when}) - "
+            f"one position per token, however many targets agree")
+
+
 def unhandled(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
     """Transactions the mirror has not looked at yet, oldest first.
 
@@ -208,9 +234,16 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
                     f"floor ${s.min_target_buy_usd:,.0f}")
             continue
 
+        # One position per token, no matter how many targets call it.
+        #
+        # This is the rule that stops agreement from becoming concentration.
+        # Follow three wallets and sooner or later all three buy the same coin
+        # within an hour of each other - they read the same feeds. Opening a
+        # stake for each would put triple weight on exactly the trade where my
+        # targets are least independent of one another, which is the opposite
+        # of the reason for following more than one.
         if event["token_address"] in held:
-            _refuse(conn, event, "already_holding",
-                    "a position in this token was opened earlier in this cycle")
+            _refuse(conn, event, "already_holding", _who_holds(conn, event, now))
             continue
 
         if s.max_open_positions and open_count >= s.max_open_positions:
