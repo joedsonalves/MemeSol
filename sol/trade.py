@@ -22,7 +22,7 @@ import sqlite3
 import time
 from typing import Any
 
-from . import config, gmgn, positions, store
+from . import config, gmgn, mimic, positions, store
 from .errors import BadResponse, MemeSolError, TradingRefused
 
 #: How long to wait for an order to reach a final state before giving up on it.
@@ -148,6 +148,56 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
         source_address=trigger.address, source_tx_hash=trigger.tx_hash,
         target_price=trigger.target_price, signal_at=trigger.signal_at,
         paper=False, order_id=order_id)
+
+
+def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
+        detail: str = "") -> bool:
+    """Buy more of something I already hold, funded by the operation itself.
+
+    The cash is debited from the operation's idle balance before the buy, so a
+    failed submission does not leave the envelope thinking it still has money
+    it has already committed - and returned if the buy does not happen.
+    """
+    position = positions.get(conn, position_id)
+    if not position or position["state"] == "closed" or usd <= 0:
+        return False
+
+    try:
+        price = gmgn.price_of(position["token_address"])
+    except MemeSolError as exc:
+        positions.log(conn, position_id, "failed", 0, f"scale-in: {exc}")
+        return False
+
+    mimic.debit(conn, position_id, usd)
+
+    can_go_live, _ = live_allowed(s)
+    if not can_go_live or position["paper"]:
+        fill = _slipped(price, s.slippage_pct, buying=True)
+        positions.add_to(conn, position_id, qty=usd / fill, cost_usd=usd,
+                         price=fill, detail=detail)
+        return True
+
+    try:
+        sol_price = gmgn.price_of(gmgn.SOL_MINT)
+        wallet = trading_wallet()
+        submitted = gmgn.swap_buy(
+            wallet, position["token_address"],
+            lamports=gmgn.to_lamports(usd / sol_price),
+            slippage=int(s.slippage_pct), anti_mev=bool(s.anti_mev),
+            priority_fee=float(s.priority_fee or 0))
+        order_id = str(submitted.get("order_id") or "")
+        if not order_id:
+            raise BadResponse("scale-in returned no order_id")
+        final = _await_final(order_id)
+    except MemeSolError as exc:
+        mimic.credit(conn, position_id, usd)     # the money never left
+        positions.log(conn, position_id, "failed", price, f"scale-in: {exc}")
+        return False
+
+    qty, fill = _fill_from_report(final.get("report") or {}, price, usd)
+    positions.add_to(conn, position_id, qty=qty, cost_usd=usd, price=fill,
+                     detail=detail)
+    return True
 
 
 def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,

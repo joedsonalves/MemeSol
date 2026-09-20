@@ -24,7 +24,8 @@ import sys
 import time
 from typing import Any
 
-from . import budget, config, exits, gmgn, mirror, positions, settings, store, trade, wallets
+from . import (budget, config, exits, gmgn, mimic, mirror, positions,
+               settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
 #: When each kind of read last happened, per target, in-process. Kept out of
@@ -81,14 +82,44 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
 
 
 def run_triggers(conn: sqlite3.Connection, s: Any) -> list[str]:
-    opened: list[str] = []
-    for trigger in mirror.scan(conn, s):
+    """Execute the mirror's plan: copied sells, then scale-ins, then new buys.
+
+    Sells first because leaving late costs more than entering late - and
+    because a copied exit frees the cash a copied re-entry may want in the very
+    same cycle.
+    """
+    done: list[str] = []
+    plan = mirror.plan(conn, s)
+
+    for order in plan.sells:
+        before = positions.get(conn, order.position_id)
+        try:
+            trade.sell(conn, order.position_id, s, reason=order.reason,
+                       percent=order.percent)
+        except MemeSolError as exc:
+            log(f"  ! could not copy the sell on #{order.position_id}: {exc}")
+            continue
+        after = positions.get(conn, order.position_id)
+        if after and before:
+            # The proceeds stay inside the operation, ready for a re-entry.
+            mimic.credit(conn, order.position_id,
+                         after["proceeds_usd"] - before["proceeds_usd"])
+        done.append(f"sold {order.percent}% of #{order.position_id} - {order.detail}")
+
+    for order in plan.adds:
+        if trade.add(conn, order.position_id, order.usd, s, detail=order.detail):
+            done.append(f"scaled #{order.position_id} by ${order.usd:,.2f} - "
+                        f"{order.detail}")
+
+    for trigger in plan.opens:
         position_id = trade.buy(conn, trigger, s)
         if position_id:
+            mimic.fund(conn, position_id, trigger.ticket_usd)
             mode = "paper" if not trade.live_allowed(s)[0] else "live"
-            opened.append(f"#{position_id} {trigger.symbol or trigger.token_address[:6]} "
-                          f"${trigger.ticket_usd:.0f} ({mode}) from {trigger.address[:6]}")
-    return opened
+            done.append(f"#{position_id} {trigger.symbol or trigger.token_address[:6]} "
+                        f"${trigger.ticket_usd:,.0f} ({mode}) from "
+                        f"{trigger.address[:6]} - {trigger.sized_by}")
+    return done
 
 
 def _due(address: str, kind: str, every: float, now: float, force: bool) -> bool:
@@ -144,7 +175,7 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
         for line in run_exits(conn, s):
             log(f"  exit  {line}")
         for line in run_triggers(conn, s):
-            log(f"  buy   {line}")
+            log(f"  copy  {line}")
         for line in poll_targets(conn, s, force=force_poll):
             log(f"  read  {line}")
     except RateLimited as exc:

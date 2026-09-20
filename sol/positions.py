@@ -108,6 +108,37 @@ def raise_peak(conn: sqlite3.Connection, position_id: int, price: float) -> None
     log(conn, position_id, "peak", price, "new high while trailing")
 
 
+def add_to(conn: sqlite3.Connection, position_id: int, *, qty: float,
+           cost_usd: float, price: float, detail: str = "") -> dict | None:
+    """Scale into a position I already hold.
+
+    The entry price becomes the weighted average, so every percentage the exit
+    engine computes afterwards is measured against what the whole position
+    actually cost. `initial_cost_usd` grows too - the money was spent, and the
+    daily cap has to keep seeing it.
+
+    The trailing peak is deliberately left alone. A position that armed its
+    trail at a high and then scaled in has not stopped being that position, and
+    resetting the peak would hand back the floor the trail was holding.
+    """
+    position = get(conn, position_id)
+    if not position or position["state"] == "closed":
+        return None
+    new_qty = position["qty"] + float(qty)
+    new_cost = position["entry_cost_usd"] + float(cost_usd)
+    store.update(conn, "positions", {
+        "qty": new_qty,
+        "entry_cost_usd": new_cost,
+        "initial_cost_usd": position["initial_cost_usd"] + float(cost_usd),
+        "entry_price": (new_cost / new_qty) if new_qty else position["entry_price"],
+        "last_price": float(price) or position["last_price"],
+        "last_priced_at": store.now(),
+    }, "id = ?", (position_id,))
+    log(conn, position_id, "added", price,
+        detail or f"scaled in {qty:.6g} for ${cost_usd:,.2f}")
+    return get(conn, position_id)
+
+
 def close(conn: sqlite3.Connection, position_id: int, *, price: float,
           proceeds_usd: float, reason: str, fees_usd: float = 0.0,
           qty_sold: float | None = None) -> dict | None:

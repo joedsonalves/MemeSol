@@ -24,11 +24,23 @@ I end up holding a position I believed was being managed.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from . import gmgn, positions, sizing, store, wallets
+from . import gmgn, mimic, positions, sizing, store, wallets
 from .errors import MemeSolError
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Everything the mirror decided this cycle, in the order it should happen.
+
+    Sells first: leaving late costs more than entering late, and a copied exit
+    also frees the cash a copied re-entry may need in the same cycle.
+    """
+    sells: list = field(default_factory=list)
+    adds: list = field(default_factory=list)
+    opens: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -106,12 +118,23 @@ def safety_verdict(token_address: str, s: Any) -> tuple[bool, str]:
 
 
 def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list[Trigger]:
-    """Read the unhandled activity and return the buys worth copying.
+    """Just the new positions to open. Kept for callers that only want those."""
+    return plan(conn, s, check_safety=check_safety).opens
+
+
+def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan:
+    """Read the unhandled activity and decide what to do about all of it.
+
+    Three kinds of answer: open a new position, scale one I already hold, or
+    sell part of one because the target did. Which of those are possible
+    depends on the target's mirror mode.
 
     The gates run cheapest-first: everything that can be settled from the local
     database is settled before a single call goes out for a safety check.
     """
     triggers: list[Trigger] = []
+    sells: list = []
+    adds: list = []
     now = store.now()
     held = positions.held_tokens(conn)
     open_count = len(positions.open_positions(conn))
@@ -130,8 +153,44 @@ def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list
             continue
 
         # Transfers move balance without expressing an opinion.
-        if event["event_type"] != "buy":
+        if event["event_type"] not in ("buy", "sell"):
             _mark_handled(conn, event)
+            continue
+
+        mine = mimic.open_position_for(conn, event["address"], event["token_address"])
+
+        # --- the target sold something I am holding -------------------------
+        if event["event_type"] == "sell":
+            if not mine or mode == "newest_buy":
+                # newest_buy copies the entry and then thinks for itself.
+                _mark_handled(conn, event)
+                continue
+            order, why = mimic.sell_order(conn, event, mine, mode)
+            if order:
+                sells.append(order)
+                _mark_handled(conn, event)
+            elif why:
+                _refuse(conn, event, "sell_not_copied", why)
+            else:
+                _mark_handled(conn, event)
+            continue
+
+        # --- the target added to something I am holding ---------------------
+        if mine:
+            if mode == "newest_buy":
+                _refuse(conn, event, "already_holding",
+                        "newest_buy does not scale into a position it already has")
+                continue
+            if mode == "follow_exit":
+                _refuse(conn, event, "add_not_copied",
+                        "follow_exit copies the exit, not the scale-in")
+                continue
+            order, why = mimic.add_order(conn, event, mine, mine["last_price"])
+            if order:
+                adds.append(order)
+                _mark_handled(conn, event)
+            else:
+                _refuse(conn, event, "add_not_copied", why)
             continue
 
         age = now - event["timestamp"]
@@ -151,7 +210,7 @@ def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list
 
         if event["token_address"] in held:
             _refuse(conn, event, "already_holding",
-                    "newest_buy does not scale into a position it already has")
+                    "a position in this token was opened earlier in this cycle")
             continue
 
         if s.max_open_positions and open_count >= s.max_open_positions:
@@ -197,7 +256,7 @@ def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list
         spent_24h += ticket
         _mark_handled(conn, event)
 
-    return triggers
+    return Plan(sells=sells, adds=adds, opens=triggers)
 
 
 def newest_buys(conn: sqlite3.Connection, address: str, limit: int = 10) -> list[dict]:

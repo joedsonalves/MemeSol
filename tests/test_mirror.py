@@ -117,8 +117,8 @@ def test_a_burst_cannot_spend_the_same_capital_twice(conn):
     assert mirror.recent_skips(conn)[0]["reason"] == "position_cap"
 
 
-def test_an_unimplemented_mirror_mode_refuses_loudly(conn):
-    conn.execute("UPDATE targets SET mirror_mode = 'proportional' WHERE address = ?", (TARGET,))
+def test_an_unknown_mirror_mode_refuses_loudly(conn):
+    conn.execute("UPDATE targets SET mirror_mode = 'telepathy' WHERE address = ?", (TARGET,))
     add_event(conn)
     assert mirror.scan(conn, make_settings(), check_safety=False) == []
     assert mirror.recent_skips(conn)[0]["reason"] == "mode_not_implemented"

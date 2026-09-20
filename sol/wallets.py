@@ -23,7 +23,7 @@ from . import store
 from .errors import MemeSolError
 
 MODES = ("newest_buy", "follow_exit", "proportional")
-SHIPPED_MODES = ("newest_buy",)
+SHIPPED_MODES = ("newest_buy", "follow_exit", "proportional")
 
 #: The first target, from a wallet I picked by hand off its own record.
 SEED = (
