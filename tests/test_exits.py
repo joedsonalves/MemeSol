@@ -207,10 +207,43 @@ def test_a_trail_with_a_stopwin_is_not_warned_about():
                    exits.warnings(make_settings(trailing_pct=30, stopwin_pct=100)))
 
 
-def test_all_exits_off_is_called_out_as_mimetic_only():
-    warned = exits.warnings(make_settings(
-        stopwin_pct=0, stopwin_usd=0, trailing_pct=0, stoploss_pct=0, timestop_min=0))
-    assert any("mimetic" in w for w in warned)
+ALL_OFF = dict(stopwin_pct=0, stopwin_usd=0, trailing_pct=0,
+               stoploss_pct=0, timestop_min=0)
+
+
+def test_all_exits_off_warns_when_a_target_still_expects_me_to_exit():
+    warned = exits.warnings(
+        make_settings(**ALL_OFF),
+        [{"address": "abc123", "label": "Target 1", "active": 1,
+          "mirror_mode": "newest_buy"}])
+    assert any("newest_buy" in w for w in warned)
+    assert any("Target 1" in w for w in warned)
+
+
+def test_all_exits_off_is_silent_on_a_mimetic_target():
+    # The target decides the exits, so my rules being off is the point.
+    # Warning here is noise, and noise is how a warning system stops working.
+    for mode in ("proportional", "follow_exit"):
+        assert exits.warnings(
+            make_settings(**ALL_OFF),
+            [{"address": "abc123", "label": "T", "active": 1,
+              "mirror_mode": mode}]) == []
+
+
+def test_a_paused_newest_buy_target_does_not_warn():
+    assert exits.warnings(
+        make_settings(**ALL_OFF),
+        [{"address": "abc123", "label": "T", "active": 0,
+          "mirror_mode": "newest_buy"}]) == []
+
+
+def test_a_mix_warns_only_about_the_stranded_one():
+    warned = exits.warnings(make_settings(**ALL_OFF), [
+        {"address": "a", "label": "Mimic", "active": 1, "mirror_mode": "proportional"},
+        {"address": "b", "label": "Stranded", "active": 1, "mirror_mode": "newest_buy"},
+    ])
+    assert len(warned) == 1
+    assert "Stranded" in warned[0] and "Mimic" not in warned[0]
 
 
 def test_ordinary_settings_produce_no_warnings():

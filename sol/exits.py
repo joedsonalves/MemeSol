@@ -140,13 +140,23 @@ def describe(s: Any) -> list[dict]:
     return rows
 
 
-def warnings(s: Any) -> list[str]:
+#: Modes where the target decides the exits, so my own rules being off is a
+#: choice rather than an oversight.
+MIMETIC_MODES = ("follow_exit", "proportional")
+
+
+def warnings(s: Any, targets: Any = ()) -> list[str]:
     """Settings that are on but cannot do anything, in plain language.
 
     A rule that silently never runs is worse than one that is off, because the
     screen says it is protecting me. The first of these is the trap I set for
     myself: the trailing stop is armed *by* the stop-win, so a trail set
     without a stop-win never arms and never sells.
+
+    `targets` matters for the second one. "Nothing will ever sell" is only a
+    problem where *nothing else* is deciding the exits - on a mimetic target
+    the wallet is, and warning about it there is noise I would learn to ignore,
+    which is how a warning system stops working.
     """
     found: list[str] = []
 
@@ -160,13 +170,19 @@ def warnings(s: Any) -> list[str]:
         )
 
     if not any((s.stopwin_pct, s.stopwin_usd, s.stoploss_pct, s.timestop_min)):
-        found.append(
-            "Every exit rule is off, so nothing here will ever sell on its own. "
-            "That is the right setting for a purely mimetic target - selling "
-            "when it sells - but only on a target whose mirror mode is "
-            "follow_exit or proportional. On newest_buy it means the only way "
-            "out of a position is the sell button."
-        )
+        stranded = [t for t in (targets or [])
+                    if t.get("active") and t.get("mirror_mode") not in MIMETIC_MODES]
+        if stranded:
+            names = ", ".join(t.get("label") or t["address"][:6] for t in stranded)
+            found.append(
+                "Every exit rule is off, and "
+                f"{names} {'is' if len(stranded) == 1 else 'are'} on newest_buy - "
+                "which copies the entry and then leaves the exit entirely to me. "
+                "Nothing will ever sell those positions on its own; the sell "
+                f"button is the only way out. Either switch "
+                f"{'that target' if len(stranded) == 1 else 'those targets'} to "
+                "follow_exit or proportional, or set an exit rule."
+            )
 
     if s.stoploss_pct and s.timestop_min and s.timestop_min < 1:
         found.append(
