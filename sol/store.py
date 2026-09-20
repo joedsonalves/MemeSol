@@ -183,6 +183,17 @@ CREATE TABLE IF NOT EXISTS skips (
 );
 CREATE INDEX IF NOT EXISTS idx_skips_at ON skips(at DESC);
 
+-- Every call that left the machine. Without this, "am I close to the limit?"
+-- is a guess, and the only feedback GMGN gives is a five-minute ban.
+CREATE TABLE IF NOT EXISTS api_calls (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    at        INTEGER NOT NULL,
+    route     TEXT NOT NULL,
+    weight    INTEGER NOT NULL DEFAULT 0,
+    outcome   TEXT NOT NULL DEFAULT 'ok'   -- ok / rate_limited / failed
+);
+CREATE INDEX IF NOT EXISTS idx_api_calls_at ON api_calls(at DESC);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -233,6 +244,10 @@ def rows(conn: sqlite3.Connection, sql: str, args: Iterable[Any] = ()) -> list[d
 def row(conn: sqlite3.Connection, sql: str, args: Iterable[Any] = ()) -> dict | None:
     found = conn.execute(sql, tuple(args)).fetchone()
     return dict(found) if found else None
+
+
+#: Alias, so helpers that take a local named `row` can still reach the query.
+row_of = row
 
 
 def insert(conn: sqlite3.Connection, table: str, data: dict) -> int:
@@ -295,6 +310,51 @@ def beat(conn: sqlite3.Connection, error: str = "") -> None:
         "UPDATE heartbeat SET last_error = ?, error_at = ? WHERE id = 1",
         (error[:1000], now() if error else None),
     )
+
+
+def record_call(route: str, weight: int, outcome: str = "ok") -> None:
+    """Note one GMGN call. Opens its own connection and never raises.
+
+    Its own connection because this is called from inside the client, which has
+    no idea which connection the caller is holding; never raises because
+    metering must not be able to kill a cycle it was only supposed to measure.
+    """
+    try:
+        conn = connect()
+        try:
+            insert(conn, "api_calls", {"at": now(), "route": route[:60],
+                                       "weight": int(weight), "outcome": outcome})
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def call_usage(conn: sqlite3.Connection) -> dict:
+    """What I have spent against the rate limit, over the windows that matter."""
+    at = now()
+
+    def window(seconds: int) -> dict:
+        row = store_row = row_of(
+            conn,
+            "SELECT COUNT(*) AS calls, COALESCE(SUM(weight), 0) AS weight, "
+            "COALESCE(SUM(outcome = 'rate_limited'), 0) AS limited "
+            "FROM api_calls WHERE at >= ?", (at - seconds,))
+        return dict(store_row or {"calls": 0, "weight": 0, "limited": 0})
+
+    busiest = row_of(
+        conn,
+        "SELECT route, COUNT(*) AS n FROM api_calls WHERE at >= ? "
+        "GROUP BY route ORDER BY n DESC LIMIT 1", (at - 86400,))
+    return {
+        "minute": window(60),
+        "hour": window(3600),
+        "day": window(86400),
+        "total": row_of(conn, "SELECT COUNT(*) AS calls, "
+                              "COALESCE(SUM(outcome = 'rate_limited'), 0) AS limited "
+                              "FROM api_calls") or {},
+        "busiest_route": busiest or {},
+    }
 
 
 def skip(conn: sqlite3.Connection, reason: str, **fields: Any) -> None:
