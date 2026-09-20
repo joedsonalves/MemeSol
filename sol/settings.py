@@ -174,6 +174,24 @@ FIELDS: tuple[Field, ...] = (
     Field("GMGN_PLAN", "Execution", "text", "free", "GMGN plan",
           "free / plus / pro. Sets the local rate budget, which refuses a call "
           "before GMGN does - their refusal is a five-minute ban."),
+    Field("WATCH_CHAIN", "Execution", "bool", True, "Watch the chain directly",
+          "Read what targets do from a Solana RPC instead of polling GMGN for "
+          "it. This is what makes several targets possible: GMGN costs 180 "
+          "calls an hour per wallet, the chain costs one free call per wallet "
+          "per poll. It also gives the exact fraction of a position sold, and "
+          "never shows an airdrop as a trade."),
+    Field("RPC_URL", "Execution", "text", "", "Solana RPC",
+          "Empty uses Solana's public endpoint, which needs no key and is "
+          "fine for a few wallets. Point it at a Helius, QuickNode or Triton "
+          "endpoint to poll harder without being throttled."),
+    Field("MIN_TRADE_SOL", "Execution", "float", 0.005, "Min SOL for a trade",
+          "A swap moves SOL. Below this, whatever the chain shows was a reward "
+          "claim, a staking receipt or a transfer the wallet signed - not a "
+          "position to mirror. The first live sweep found four of these.", "SOL"),
+    Field("SOL_PRICE_TTL_SEC", "Execution", "int", 300, "SOL price cache",
+          "The chain says how much SOL moved, not how many dollars. One "
+          "cached GMGN price turns one into the other - this is how long that "
+          "price is trusted for.", "s"),
     Field("AUTO_PACE", "Execution", "bool", True, "Fit the hourly ceiling",
           "Stretch the polling intervals automatically so that however many "
           "targets are being followed, the calls stay inside the hourly "

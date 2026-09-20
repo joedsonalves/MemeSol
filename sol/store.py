@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS targets (
     allocation_usd REAL NOT NULL DEFAULT 0,      -- 0 = no per-target cap
     mirror_mode    TEXT NOT NULL DEFAULT 'newest_buy',
     added_at       INTEGER NOT NULL,
-    note           TEXT NOT NULL DEFAULT ''
+    note           TEXT NOT NULL DEFAULT '',
+    -- newest signature already read off the chain for this wallet, so a quiet
+    -- wallet costs one call that returns nothing instead of a page to re-read
+    last_signature TEXT NOT NULL DEFAULT ''
 );
 
 -- Append-only. One row per token per read.
@@ -345,6 +348,7 @@ MIGRATIONS = (
     ("candidates", "avg_hold_hours", "REAL NOT NULL DEFAULT 0"),
     ("candidates", "style", "TEXT NOT NULL DEFAULT ''"),
     ("target_holdings", "realized_profit_pnl", "REAL NOT NULL DEFAULT 0"),
+    ("targets", "last_signature", "TEXT NOT NULL DEFAULT ''"),
     ("positions", "envelope_usd", "REAL NOT NULL DEFAULT 0"),
     ("positions", "envelope_free_usd", "REAL NOT NULL DEFAULT 0"),
     ("target_stats", "token_num", "INTEGER NOT NULL DEFAULT 0"),
