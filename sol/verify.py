@@ -43,6 +43,12 @@ TIMEOUT_SEC = 300
 
 VERDICTS = ("pass", "caution", "fail")
 
+#: A verification that has been "running" longer than this is not running. The
+#: thread that owned it died with its process - killing the dashboard mid-audit
+#: is the obvious way - and nothing else was ever going to finish that row. It
+#: showed on screen as a spinner that turned forever.
+STALE_SEC = TIMEOUT_SEC + 120
+
 
 # --- the facts -----------------------------------------------------------
 
@@ -318,12 +324,30 @@ def _parse_verdict(text: str) -> dict:
 
 # --- storing it ----------------------------------------------------------
 
+def reap(conn: sqlite3.Connection) -> int:
+    """Close out audits whose process is gone. Safe to call at any time."""
+    cutoff = store.now() - STALE_SEC
+    cursor = conn.execute(
+        "UPDATE verifications SET status = 'failed', "
+        "headline = 'the audit did not finish - its process stopped before it "
+        "could report. Run it again.' "
+        "WHERE status = 'running' AND at < ?", (cutoff,))
+    return cursor.rowcount or 0
+
+
 def latest(conn: sqlite3.Connection, address: str) -> dict | None:
     row = store.row(
         conn, "SELECT * FROM verifications WHERE address = ? "
               "ORDER BY at DESC LIMIT 1", (address,))
     if not row:
         return None
+    # A row that claims to be running but has aged out is reaped on read, so a
+    # stale spinner cannot outlive the request that noticed it.
+    if row["status"] == "running" and store.now() - row["at"] > STALE_SEC:
+        reap(conn)
+        row = store.row(
+            conn, "SELECT * FROM verifications WHERE address = ? "
+                  "ORDER BY at DESC LIMIT 1", (address,))
     for key in ("reasons", "red_flags", "evidence"):
         try:
             row[key] = json.loads(row[key]) if row[key] else None
@@ -333,6 +357,12 @@ def latest(conn: sqlite3.Connection, address: str) -> dict | None:
 
 
 def start(conn: sqlite3.Connection, address: str) -> int:
+    # Any earlier attempt for this wallet is over, whatever it still says.
+    # Re-verify is also the manual way out of a stuck row.
+    conn.execute(
+        "UPDATE verifications SET status = 'failed', "
+        "headline = 'superseded by a newer audit' "
+        "WHERE address = ? AND status = 'running'", (address,))
     return store.insert(conn, "verifications", {
         "address": address, "at": store.now(), "status": "running",
         "verdict": "", "score": 0, "headline": "", "reasons": "[]",
