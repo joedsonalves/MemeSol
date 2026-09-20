@@ -141,3 +141,44 @@ def test_oldest_first_so_a_burst_keeps_its_order(conn):
     add_event(conn, tx="old", token="tokenOLD", age_sec=60)
     triggers = mirror.scan(conn, make_settings(max_open_positions=1), check_safety=False)
     assert [t.token_address for t in triggers] == ["tokenOLD"]
+
+
+# --- several targets, one token ------------------------------------------
+
+WALLET_B = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+WALLET_C = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
+
+
+def test_three_targets_buying_the_same_token_is_still_one_stake(conn):
+    # Follow three wallets and eventually all three buy the same coin within an
+    # hour - they read the same feeds. Three stakes would put triple weight on
+    # exactly the trade where my targets are least independent.
+    wallets.add(conn, WALLET_B, label="Target 2")
+    wallets.add(conn, WALLET_C, label="Target 3")
+    for i, address in enumerate((TARGET, WALLET_B, WALLET_C)):
+        store.insert(conn, "target_activity", {
+            "tx_hash": f"tx{i}", "address": address, "event_type": "buy",
+            "token_address": TOKEN, "symbol": "EMBER", "token_amount": 100.0,
+            "cost_usd": 500.0, "price_usd": 0.5,
+            "timestamp": store.now() - 10, "seen_at": store.now(),
+        })
+    triggers = mirror.scan(conn, make_settings(), check_safety=False)
+    assert len(triggers) == 1
+    refusals = [s for s in mirror.recent_skips(conn) if s["reason"] == "already_holding"]
+    assert len(refusals) == 2
+
+
+def test_the_refusal_names_which_target_already_holds_it(conn):
+    wallets.add(conn, WALLET_B, label="Target 2")
+    positions.open_position(conn, token_address=TOKEN, symbol="EMBER", qty=1,
+                            entry_price=1, entry_cost_usd=50, source_address=TARGET)
+    store.insert(conn, "target_activity", {
+        "tx_hash": "txB", "address": WALLET_B, "event_type": "buy",
+        "token_address": TOKEN, "symbol": "EMBER", "token_amount": 100.0,
+        "cost_usd": 500.0, "price_usd": 0.5,
+        "timestamp": store.now() - 10, "seen_at": store.now(),
+    })
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+    detail = mirror.recent_skips(conn)[0]["detail"]
+    assert "Target 1" in detail          # the wallet that actually holds it
+    assert "however many targets agree" in detail
