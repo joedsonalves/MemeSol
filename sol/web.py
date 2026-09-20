@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import (budget, config, exits, find, gmgn, mimic, mirror, positions,
-               settings, sizing, store, trade, verify, wallets)
+               settings, sizing, store, tags, trade, verify, wallets)
 from .errors import MemeSolError
 
 _lock = threading.Lock()
@@ -157,11 +157,13 @@ def state(conn: sqlite3.Connection) -> dict:
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
         "sizing": sizing.describe(conn, s),
+        "tag_glossary": tags.glossary(),
         "find": {
             "shortlist": [{**c, "verification": verify.latest(conn, c["address"])}
                           for c in find.shortlist(conn)],
             "rejected": find.rejected(conn),
             "counts": find.counts(conn),
+            "queue": find.queue_state(conn),
             "running": _sweeping,
         },
         "api": {**store.call_usage(conn), "plan": s.gmgn_plan,
@@ -236,6 +238,12 @@ PAGE = r"""<!doctype html>
   .warn { color:var(--warn); }
   .tag { font-size:10px; border:1px solid var(--line); border-radius:5px; padding:1px 5px;
          color:var(--dim); margin-left:6px; }
+  .chip { display:inline-flex; align-items:center; font-size:10px; border-radius:5px;
+          padding:1px 4px 1px 6px; border:1px solid var(--line); margin:0 3px 3px 0;
+          white-space:nowrap; }
+  .chip.up { border-color:var(--up); color:var(--up); }
+  .chip.down { border-color:var(--down); color:var(--down); }
+  .chip .info { width:12px; height:12px; margin-left:3px; border:none; }
   .tag.armed { color:var(--accent); border-color:var(--accent); }
   .scroll { overflow-x:auto; }
   form.settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
@@ -605,7 +613,7 @@ function renderTargets() {
         + (t.modes || []).map(m => '<option value="' + m + '"'
             + (m === t.mirror_mode ? ' selected' : '') + '>' + m + '</option>').join("")
         + '</select>'
-      + (st.tags ? '<span class="tag">' + esc(st.tags) + '</span>' : '')
+      + (st.tags ? tagList(st.tags) : '')
       + (t.active ? '' : '<span class="tag warn">paused</span>')
       + '<span class="grow"></span>'
       + '<button class="ghost" onclick="pause(\'' + t.address + '\',' + (t.active ? 'false' : 'true')
@@ -738,6 +746,29 @@ async function verifyWallet(address) {
   } catch (e) { toast(e.message); }
 }
 
+// A tag like wash_trader changes whether a wallet is worth following at all,
+// and three different kinds of tag are mixed into the same list: what the
+// wallet does, how it is regarded, and which terminal it trades through. Only
+// the first kind should move a decision.
+function tagChip(tag) {
+  const g = (S.tag_glossary || {})[tag.toLowerCase()];
+  const verdict = g ? g.verdict : "neutral";
+  const klass = verdict === "good" ? "up" : verdict === "bad" ? "down" : "dim";
+  const text = g
+    ? g.kind.toUpperCase() + ' \u00b7 ' + g.verdict + '\n\n' + g.text
+      + (g.source === "inferred"
+          ? '\n\n(My reading from the name and the data, not from GMGN\'s docs '
+            + '\u2014 treat it as weaker.)'
+          : g.source === "none" ? '' : '\n\n(GMGN\'s own definition.)')
+    : "Not a tag I have a definition for yet.";
+  return '<span class="chip ' + klass + '">' + esc(tag) + info(text) + '</span>';
+}
+
+function tagList(tags_) {
+  return (tags_ || '').split(',').filter(t => t.trim())
+    .map(t => tagChip(t.trim())).join(' ');
+}
+
 function targetForm() {
   return '<div class="card"><div class="k">Track another wallet</div>'
     + '<div class="help" style="margin:6px 0 10px">'
@@ -822,7 +853,7 @@ async function saveSettings() {
 }
 
 function renderFind() {
-  const f = S.find || {}, c = f.counts || {};
+  const f = S.find || {}, c = f.counts || {}, q = f.queue || {};
   $("find-count").textContent = c.total
     ? '\u00b7 ' + c.shortlisted + ' shortlisted of ' + c.total + ' seen'
     : '';
@@ -844,7 +875,23 @@ function renderFind() {
     + '<span class="dim">' + (c.shortlisted || 0) + ' shortlisted \u00b7 '
       + (c.added || 0) + ' adopted \u00b7 ' + (c.rejected || 0) + ' rejected \u00b7 '
       + (c.new || 0) + ' unscreened</span>'
-    + '</div></div>';
+    + '</div>'
+    + (q.total
+        ? '<div class="row" style="margin-top:9px">'
+          + '<span class="k dim">Mining</span>'
+          + info("Reading each trending token's profit ranking costs one call, "
+                 + "and the rate limit will not take thirty of them at once. So "
+                 + "they are queued, and the runner works through a couple every "
+                 + "cycle \u2014 slowly, in the background, without ever bursting. "
+                 + "Nothing is lost if it stops: whatever is unmined stays queued.")
+          + '<span class="dim">' + q.mined + ' of ' + q.total + ' tokens read'
+          + (q.pending ? ' \u00b7 ' + q.pending + ' queued' : ' \u00b7 done')
+          + '</span>'
+          + '<div class="bar" style="flex:1;margin-left:8px"><i style="width:'
+            + (q.total ? (q.mined / q.total * 100).toFixed(0) : 0) + '%"></i></div>'
+          + '</div>'
+        : '')
+    + '</div>';
 
   const list = (f.shortlist || []).length
     ? '<div class="scroll"><table><thead><tr>'
@@ -856,8 +903,11 @@ function renderFind() {
         return '<tr>'
           + '<td><b>' + short(w.address) + '</b>' + sealFor(v)
             + (w.status === 'added' ? '<span class="tag">tracked</span>' : '')
-            + '<div class="dim">' + esc(w.name || w.source) + '</div></td>'
-          + '<td class="dim">' + esc((w.tags || '').split(',').slice(0, 3).join(' \u00b7 ')) + '</td>'
+            + '<div class="dim">'
+            + (w.name ? 'nickname \u201c' + esc(w.name) + '\u201d \u00b7 ' : '')
+            + 'found via ' + esc(w.source) + '</div></td>'
+          + '<td style="text-align:left;white-space:normal;max-width:230px">'
+            + tagList(w.tags) + '</td>'
           + '<td class="' + sign(w.realized_profit) + '">' + usd(w.realized_profit, 0)
             + ' <span class="dim">' + esc(w.period) + '</span></td>'
           + '<td class="' + sign(w.roi) + '">' + (w.roi * 100).toFixed(0) + '%</td>'

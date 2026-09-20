@@ -28,11 +28,12 @@ import json
 import sqlite3
 from typing import Any
 
-from . import gmgn, store, wallets
-from .errors import MemeSolError
+from . import gmgn, store, tags, wallets
+from .errors import MemeSolError, RateLimited
 
-#: Where a candidate came from.
-SOURCES = ("smartmoney", "kol")
+#: The two trade streams. Cheap - one call each - but they only show whoever
+#: happened to trade in the last few minutes.
+STREAMS = ("smartmoney", "kol")
 
 GMGN_WALLET_URL = "https://gmgn.ai/sol/address/{address}"
 
@@ -48,6 +49,182 @@ def _num(value: Any, default: float = 0.0) -> float:
 
 # --- 1. harvest ----------------------------------------------------------
 
+def _remember(conn: sqlite3.Connection, address: str, source: str,
+              tags_: str = "", name: str = "") -> bool:
+    """Record a sighting. Returns True if this is a wallet I had not seen."""
+    if not address or not wallets.valid_address(address):
+        return False
+    existing = store.row(
+        conn, "SELECT address FROM candidates WHERE address = ?", (address,))
+    if existing:
+        conn.execute(
+            "UPDATE candidates SET trades_seen = trades_seen + 1, last_seen = ?, "
+            "tags = COALESCE(NULLIF(?, ''), tags) WHERE address = ?",
+            (store.now(), tags_, address))
+        return False
+    store.insert(conn, "candidates", {
+        "address": address, "source": source, "tags": tags_, "name": name[:60],
+        "trades_seen": 1, "first_seen": store.now(), "last_seen": store.now(),
+        "status": "new",
+    })
+    return True
+
+
+def queue_trending(conn: sqlite3.Connection, s: Any) -> dict:
+    """Put the tokens moving right now into the mining queue.
+
+    One call. The expensive part - reading each token's profit ranking - is
+    left to `mine_one`, which the runner works through a couple at a time.
+    """
+    wanted = int(s.find_trending_tokens or 0)
+    if wanted <= 0:
+        return {"queued": 0, "calls": 0}
+    try:
+        tokens = gmgn.trending(interval="24h", limit=min(wanted, 100))
+    except MemeSolError:
+        return {"queued": 0, "calls": 1}
+
+    queued = 0
+    for token in tokens[:wanted]:
+        address = token.get("address") or token.get("token_address") or ""
+        if not address:
+            continue
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO find_queue (token_address, symbol, added_at) "
+            "VALUES (?, ?, ?)",
+            (address, str(token.get("symbol") or "")[:30], store.now()))
+        queued += cursor.rowcount or 0
+    return {"queued": queued, "calls": 1}
+
+
+def mine_one(conn: sqlite3.Connection, s: Any) -> dict | None:
+    """Read one queued token's profit ranking. One call. None when done."""
+    pending = store.row(
+        conn, "SELECT * FROM find_queue WHERE mined_at IS NULL "
+              "ORDER BY added_at LIMIT 1")
+    if not pending:
+        return None
+    try:
+        traders = gmgn.token_traders(
+            pending["token_address"], limit=int(s.find_traders_per_token or 50))
+    except RateLimited:
+        return {"rate_limited": True, "found": 0}
+    except MemeSolError:
+        # A token that cannot be read is marked done rather than retried
+        # forever - it would block the queue behind it.
+        conn.execute("UPDATE find_queue SET mined_at = ? WHERE token_address = ?",
+                     (store.now(), pending["token_address"]))
+        return {"found": 0, "symbol": pending["symbol"], "failed": True}
+
+    found = 0
+    for trader in traders:
+        tag_list = trader.get("tags") or trader.get("wallet_tags") or []
+        found += _remember(
+            conn,
+            trader.get("address") or trader.get("wallet_address")
+            or trader.get("maker") or "",
+            "trending",
+            ",".join(str(t) for t in tag_list),
+            str(trader.get("name") or trader.get("twitter_name") or ""))
+    conn.execute(
+        "UPDATE find_queue SET mined_at = ?, wallets_found = ? WHERE token_address = ?",
+        (store.now(), found, pending["token_address"]))
+    return {"found": found, "symbol": pending["symbol"]}
+
+
+def queue_state(conn: sqlite3.Connection) -> dict:
+    row = store.row(
+        conn,
+        "SELECT COUNT(*) AS total, "
+        "COALESCE(SUM(mined_at IS NOT NULL), 0) AS mined, "
+        "COALESCE(SUM(wallets_found), 0) AS wallets FROM find_queue") or {}
+    return {"total": row.get("total", 0), "mined": row.get("mined", 0),
+            "pending": (row.get("total", 0) or 0) - (row.get("mined", 0) or 0),
+            "wallets": row.get("wallets", 0)}
+
+
+def tick(conn: sqlite3.Connection, s: Any) -> dict:
+    """A little bit of finding, once per cycle.
+
+    Screening first: it is one call for up to a hundred wallets, so it is by
+    far the best use of a call. Mining second. Both are bounded by
+    `FIND_CALLS_PER_CYCLE`, because copying a trade is always more urgent than
+    finding a new wallet to copy.
+    """
+    if not s.find_background:
+        return {"screened": 0, "mined": 0}
+
+    budget_left = max(0, int(s.find_calls_per_cycle or 0))
+    done = {"screened": 0, "shortlisted": 0, "mined": 0, "found": 0}
+
+    while budget_left and counts(conn)["new"]:
+        try:
+            batch = screen(conn, s, batch=100)
+        except MemeSolError:
+            break
+        if not batch["screened"]:
+            break
+        done["screened"] += batch["screened"]
+        done["shortlisted"] += batch["shortlisted"]
+        budget_left -= 1
+
+    while budget_left:
+        result = mine_one(conn, s)
+        if result is None or result.get("rate_limited"):
+            break
+        done["mined"] += 1
+        done["found"] += result.get("found", 0)
+        budget_left -= 1
+
+    return done
+
+
+def harvest_trending(conn: sqlite3.Connection, s: Any) -> dict:
+    """Mine the wallets that made the most money on the tokens moving now.
+
+    This is the deep source. The trade streams only show whoever happened to
+    trade in the last few minutes; this asks, token by token, *who did well on
+    it* - which is the actual question. It costs one call per token, so it is
+    the part of a sweep that takes time, and the local rate budget paces it.
+    """
+    wanted = int(s.find_trending_tokens or 0)
+    if wanted <= 0:
+        return {"tokens": 0, "new": 0, "calls": 0}
+
+    try:
+        tokens = gmgn.trending(interval="24h", limit=min(wanted, 100))
+    except MemeSolError:
+        return {"tokens": 0, "new": 0, "calls": 1, "stopped_early": True}
+
+    found, calls, mined = 0, 1, 0
+    for token in tokens[:wanted]:
+        address = token.get("address") or token.get("token_address") or ""
+        if not address:
+            continue
+        try:
+            traders = gmgn.token_traders(
+                address, limit=int(s.find_traders_per_token or 50))
+        except RateLimited:
+            # Out of budget. Stop rather than grind through the remaining
+            # tokens failing - every attempt during a cooldown extends it, and
+            # what was harvested so far is already saved.
+            break
+        except MemeSolError:
+            continue          # one token failing must not end the sweep
+        calls += 1
+        for trader in traders:
+            wallet = (trader.get("address") or trader.get("wallet_address")
+                      or trader.get("maker") or "")
+            tag_list = trader.get("tags") or trader.get("wallet_tags") or []
+            found += _remember(
+                conn, wallet, "trending",
+                ",".join(str(t) for t in tag_list),
+                str(trader.get("name") or trader.get("twitter_name") or ""))
+        mined += 1
+    return {"tokens": mined, "new": found, "calls": calls,
+            "stopped_early": mined < len(tokens[:wanted])}
+
+
 def harvest(conn: sqlite3.Connection, limit: int = 200) -> dict:
     """Collect the wallets behind GMGN's Smart Money and KOL trade streams.
 
@@ -56,35 +233,20 @@ def harvest(conn: sqlite3.Connection, limit: int = 200) -> dict:
     kept rather than deduplicated away.
     """
     found, calls = 0, 0
-    for source in SOURCES:
+    for source in STREAMS:
         try:
             payload = gmgn.tracked_trades(source, limit=limit)
         except MemeSolError:
             continue          # one stream failing must not lose the other
         calls += 1
         for trade in payload:
-            address = trade.get("maker") or trade.get("wallet_address") or ""
-            if not address or not wallets.valid_address(address):
-                continue
             info = trade.get("maker_info") or {}
-            tags = ",".join(str(t) for t in (info.get("tags") or []))
-            name = info.get("name") or info.get("twitter_name") or ""
-            existing = store.row(
-                conn, "SELECT address, trades_seen FROM candidates WHERE address = ?",
-                (address,))
-            if existing:
-                conn.execute(
-                    "UPDATE candidates SET trades_seen = trades_seen + 1, "
-                    "last_seen = ?, tags = COALESCE(NULLIF(?, ''), tags) "
-                    "WHERE address = ?", (store.now(), tags, address))
-            else:
-                store.insert(conn, "candidates", {
-                    "address": address, "source": source, "tags": tags,
-                    "name": name[:60], "trades_seen": 1,
-                    "first_seen": store.now(), "last_seen": store.now(),
-                    "status": "new",
-                })
-                found += 1
+            found += _remember(
+                conn,
+                trade.get("maker") or trade.get("wallet_address") or "",
+                source,
+                ",".join(str(t) for t in (info.get("tags") or [])),
+                str(info.get("name") or info.get("twitter_name") or ""))
     return {"new": found, "calls": calls}
 
 
@@ -92,6 +254,11 @@ def harvest(conn: sqlite3.Connection, limit: int = 200) -> dict:
 
 def _gate(row: dict, s: Any) -> str:
     """Why this wallet is not worth the cost of verifying it. '' means it is."""
+    if tags.worst(row.get("tags", "")) == "bad":
+        bad = [t for t in (row.get("tags") or "").split(",")
+               if tags.describe(t)["verdict"] == "bad"]
+        return (f"tagged {', '.join(bad)} - that is a description of the "
+                f"wallet, not of its luck")
     if s.find_min_sells and row["sells"] < s.find_min_sells:
         return (f"only {row['sells']} sells - nothing realised yet, so the "
                 f"profit is on paper")
@@ -229,8 +396,44 @@ def adopt(conn: sqlite3.Connection, address: str, label: str = "",
                  (address.strip(),))
 
 
+def screen_all(conn: sqlite3.Connection, s: Any, max_batches: int = 20) -> dict:
+    """Keep screening until nothing is left unscreened.
+
+    One batched call prices up to 100 wallets, so a sweep that finds 600
+    candidates costs six calls to price - the screening is never the slow part.
+    """
+    totals = {"screened": 0, "shortlisted": 0, "rejected": 0, "pending": 0}
+    for _ in range(max_batches):
+        try:
+            batch = screen(conn, s, batch=100)
+        except MemeSolError:
+            # Out of rate budget, or GMGN refused. Everything not yet screened
+            # keeps its 'new' status and is picked up by the next sweep, so a
+            # cut-short sweep loses nothing but time.
+            break
+        if not batch["screened"]:
+            break
+        for key in ("screened", "shortlisted", "rejected"):
+            totals[key] += batch[key]
+    totals["pending"] = counts(conn)["new"]
+    return totals
+
+
 def sweep(conn: sqlite3.Connection, s: Any) -> dict:
-    """Harvest then screen, in one go. What the FIND button runs."""
-    found = harvest(conn)
-    screened = screen(conn, s)
-    return {**found, **screened, "counts": counts(conn)}
+    """The whole thing. What the FIND button runs.
+
+    Streams first because they are one call each and return instantly, then the
+    trending-token mining, which is where the depth comes from and where the
+    time goes.
+    """
+    streams = harvest(conn)
+    queued = queue_trending(conn, s)
+    screened = screen_all(conn, s, max_batches=3)
+    return {
+        "new": streams["new"],
+        "queued_tokens": queued["queued"],
+        "calls": streams["calls"] + queued["calls"],
+        **screened,
+        "queue": queue_state(conn),
+        "counts": counts(conn),
+    }

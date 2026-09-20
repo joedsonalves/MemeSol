@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any
 
-from . import (budget, config, exits, gmgn, mimic, mirror, positions,
+from . import (budget, config, exits, find, gmgn, mimic, mirror, positions,
                settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
@@ -178,6 +178,13 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
             log(f"  copy  {line}")
         for line in poll_targets(conn, s, force=force_poll):
             log(f"  read  {line}")
+        # Last, and on a small allowance: finding a new wallet to copy is
+        # never more urgent than copying a trade from the one I have.
+        found = find.tick(conn, s)
+        if found.get("screened") or found.get("mined"):
+            log(f"  find  screened {found['screened']}, "
+                f"{found['shortlisted']} shortlisted, mined {found['mined']} "
+                f"token(s) for {found['found']} wallets")
     except RateLimited as exc:
         error = str(exc)
         log(f"  ~ rate limited, waiting {gmgn.cooldown_remaining()}s")

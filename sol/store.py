@@ -238,6 +238,18 @@ CREATE TABLE IF NOT EXISTS candidates (
 CREATE INDEX IF NOT EXISTS idx_candidates_status
     ON candidates(status, realized_profit DESC);
 
+-- Tokens whose profit ranking has not been read yet. A sweep cannot mine
+-- thirty tokens in one go without being rate-limited, so it queues them and
+-- the runner works through the queue a few per cycle, forever.
+CREATE TABLE IF NOT EXISTS find_queue (
+    token_address TEXT PRIMARY KEY,
+    symbol        TEXT NOT NULL DEFAULT '',
+    added_at      INTEGER NOT NULL,
+    mined_at      INTEGER,
+    wallets_found INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_find_queue_pending ON find_queue(mined_at, added_at);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

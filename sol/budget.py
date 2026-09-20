@@ -57,11 +57,16 @@ def weight_of(args: tuple[str, ...]) -> int:
 class Bucket:
     """A leaky bucket that mirrors the one on the other side."""
 
-    def __init__(self, plan: str = "free", safety: float = 0.8) -> None:
+    def __init__(self, plan: str = "free", safety: float = 0.35) -> None:
         rate, capacity = PLANS.get(plan.lower(), PLANS["free"])
-        # Deliberately slower than the published rate. The two buckets do not
-        # tick together, and being 20% under costs a fraction of a second while
-        # being 1% over costs five minutes.
+        # Deliberately much slower than the published rate. The published
+        # figure is 5 weight per second on the free plan; measured against the
+        # real thing, a burst of four calls at roughly two per second still
+        # earned a ban. Either the server bucket is tighter than documented or
+        # a previous cooldown was still counting - and from this side those are
+        # indistinguishable, which is the argument for being far under rather
+        # than slightly under. Being slow costs seconds; being wrong costs
+        # five minutes and a sweep.
         self.rate = rate * safety
         self.capacity = capacity
         self.tokens = capacity
