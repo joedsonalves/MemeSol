@@ -25,11 +25,12 @@ from . import store
 class Field:
     key: str
     group: str
-    kind: str          # int / float / bool / text
+    kind: str          # int / float / bool / text / choice
     default: Any
     label: str
     help: str
     unit: str = ""
+    choices: tuple = ()     # for kind="choice": the only accepted values
 
 
 #: Declaration order is display order in the dashboard.
@@ -37,16 +38,22 @@ FIELDS: tuple[Field, ...] = (
     # --- capital ---------------------------------------------------------
     Field("BANKROLL_USD", "Capital", "float", 1000.0, "Bankroll",
           "The whole account. Every size is measured against this.", "$"),
-    Field("STAKE_MODE", "Capital", "text", "fixed", "Stake mode",
-          "fixed = the same dollar ticket every time. percent = a share of the "
-          "bankroll, which compounds as the account grows."),
+    Field("STAKE_MODE", "Capital", "choice", "fixed", "Stake mode",
+          "Which of the two fields below is actually used. This is the "
+          "hierarchy: on 'fixed' the Ticket is the stake and Stake percent is "
+          "ignored entirely; on 'percent' it is the other way round. The "
+          "unused one is not a fallback and is never consulted.",
+          choices=("fixed", "percent")),
     Field("TICKET_USD", "Capital", "float", 50.0, "Ticket (fixed mode)",
-          "What one copied buy spends when the stake mode is fixed. At a "
-          "$1,000 bankroll, fewer and bigger tickets beat many small ones - "
-          "friction does not scale down.", "$"),
+          "What one copied buy spends while Stake mode is 'fixed'. Set it to 0 "
+          "and the stake is zero, so every single buy is refused with "
+          "'no_stake' - that is the off switch for copying, not a default. "
+          "At a $1,000 bankroll, fewer and bigger tickets beat many small "
+          "ones: friction does not scale down.", "$"),
     Field("STAKE_PCT", "Capital", "float", 5.0, "Stake (percent mode)",
-          "Share of the bankroll one copied buy spends. This is the setting "
-          "that compounds.", "%"),
+          "Share of the bankroll one copied buy spends while Stake mode is "
+          "'percent'. Ignored on 'fixed'. This is the setting that compounds: "
+          "5% of a bankroll that grows is a stake that grows with it.", "%"),
     Field("STAKE_MAX_USD", "Capital", "float", 0.0, "Stake ceiling",
           "No single stake may exceed this, however large the bankroll grows. "
           "0 = no ceiling.", "$"),
@@ -125,6 +132,9 @@ GROUPS = tuple(dict.fromkeys(f.group for f in FIELDS))
 
 
 def _cast(field: Field, raw: Any) -> Any:
+    if field.kind == "choice":
+        value = str(raw).strip().lower()
+        return value if value in field.choices else field.default
     try:
         if field.kind == "int":
             return int(float(raw))
@@ -205,6 +215,7 @@ def describe() -> list[dict]:
         {
             "key": f.key, "group": f.group, "kind": f.kind, "default": f.default,
             "label": f.label, "help": f.help, "unit": f.unit,
+            "choices": list(f.choices),
             "off_at_zero": f.group == "Exit" and f.kind in ("int", "float"),
         }
         for f in FIELDS
