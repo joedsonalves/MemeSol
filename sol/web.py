@@ -160,7 +160,10 @@ def state(conn: sqlite3.Connection) -> dict:
         "tag_glossary": tags.glossary(),
         "find": {
             "shortlist": [{**c, "verification": verify.latest(conn, c["address"])}
-                          for c in find.shortlist(conn)],
+                          for c in find.shortlist(conn, rank_by=s.find_rank_by)],
+            "rank_by": s.find_rank_by,
+            "moonshot_x": float(s.find_moonshot_x or 10),
+            "profile": find.profile_state(conn),
             "rejected": find.rejected(conn),
             "counts": find.counts(conn),
             "queue": find.queue_state(conn),
@@ -853,7 +856,8 @@ async function saveSettings() {
 }
 
 function renderFind() {
-  const f = S.find || {}, c = f.counts || {}, q = f.queue || {};
+  const f = S.find || {}, c = f.counts || {}, q = f.queue || {},
+        pr = f.profile || {};
   $("find-count").textContent = c.total
     ? '\u00b7 ' + c.shortlisted + ' shortlisted of ' + c.total + ' seen'
     : '';
@@ -871,6 +875,21 @@ function renderFind() {
     + info(tip)
     + (f.running ? '<span class="dim"><span class="spin"></span>reading the '
         + 'smart-money and KOL streams</span>' : '')
+    + '<span class="dim">rank by</span>'
+    + '<select onchange="setRank(this.value)" style="font:inherit;font-size:11px;'
+      + 'padding:3px 6px;border-radius:6px;border:1px solid var(--line);'
+      + 'background:var(--bg);color:var(--text)">'
+      + [['realized', 'money made'], ['roi', 'return on cost'],
+         ['best_multiple', 'biggest single shot'], ['moonshots', 'most big shots']]
+          .map(([v, label]) => '<option value="' + v + '"'
+            + (f.rank_by === v ? ' selected' : '') + '>' + label + '</option>').join("")
+      + '</select>'
+    + info("Money made is the safe default, but it ranks a wallet that turned "
+           + "$2m into $2.1m above one that turned $1,000 into $100,000. If the "
+           + "hunt is for wallets that catch the big ones - buy at a $20k market "
+           + "cap, sell at $2m - rank by biggest single shot instead. Blended "
+           + "ROI actively hides those: one 100x alongside fifty equal losses "
+           + "averages out to a 96% return, which looks like nothing.")
     + '<span class="grow"></span>'
     + '<span class="dim">' + (c.shortlisted || 0) + ' shortlisted \u00b7 '
       + (c.added || 0) + ' adopted \u00b7 ' + (c.rejected || 0) + ' rejected \u00b7 '
@@ -885,6 +904,8 @@ function renderFind() {
                  + "cycle \u2014 slowly, in the background, without ever bursting. "
                  + "Nothing is lost if it stops: whatever is unmined stays queued.")
           + '<span class="dim">' + q.mined + ' of ' + q.total + ' tokens read'
+          + (pr.pending ? ' \u00b7 ' + pr.done + ' of ' + pr.total
+             + ' wallets profiled' : '')
           + (q.pending ? ' \u00b7 ' + q.pending + ' queued' : ' \u00b7 done')
           + '</span>'
           + '<div class="bar" style="flex:1;margin-left:8px"><i style="width:'
@@ -895,7 +916,7 @@ function renderFind() {
 
   const list = (f.shortlist || []).length
     ? '<div class="scroll"><table><thead><tr>'
-      + ['Wallet', 'Tags', 'Realised', 'ROI', 'Buys / sells', 'Seen', '']
+      + ['Wallet', 'Tags', 'Realised', 'ROI', 'Best shot', 'Style', 'Seen', '']
           .map(h => '<th>' + h + '</th>').join("")
       + '</tr></thead><tbody>' + f.shortlist.map(w => {
         const v = w.verification;
@@ -911,7 +932,18 @@ function renderFind() {
           + '<td class="' + sign(w.realized_profit) + '">' + usd(w.realized_profit, 0)
             + ' <span class="dim">' + esc(w.period) + '</span></td>'
           + '<td class="' + sign(w.roi) + '">' + (w.roi * 100).toFixed(0) + '%</td>'
-          + '<td class="dim">' + w.buys + ' / ' + w.sells + '</td>'
+          + '<td>' + (w.profiled_at
+              ? '<b class="' + (w.best_multiple >= (f.moonshot_x || 10) ? 'up' : '')
+                + '">' + w.best_multiple.toFixed(1) + 'x</b>'
+                + (w.best_symbol ? ' <span class="dim">' + esc(w.best_symbol) + '</span>' : '')
+                + (w.moonshots > 1
+                    ? '<div class="up" style="font-size:10px">' + w.moonshots
+                      + ' above ' + (f.moonshot_x || 10) + 'x</div>' : '')
+              : '<span class="dim">not profiled</span>') + '</td>'
+          + '<td class="dim" style="white-space:normal;max-width:150px">'
+            + esc(w.style || '-')
+            + (w.avg_hold_hours ? '<div>holds ' + w.avg_hold_hours.toFixed(1) + 'h</div>' : '')
+            + '</td>'
           + '<td class="dim">' + w.trades_seen + 'x</td>'
           + '<td class="row" style="justify-content:flex-end">'
             + (running
@@ -946,6 +978,11 @@ function renderFind() {
     : '';
 
   $("find").innerHTML = head + list + cut;
+}
+
+async function setRank(value) {
+  try { await post("/api/settings", { FIND_RANK_BY: value }); load(); }
+  catch (e) { toast(e.message); }
 }
 
 async function sweep() {
