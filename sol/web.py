@@ -148,6 +148,7 @@ def state(conn: sqlite3.Connection) -> dict:
             "ORDER BY closed_at DESC LIMIT 20"),
         "skips": mirror.recent_skips(conn, 20),
         "rules": exits.describe(s),
+        "warnings": exits.warnings(s),
         "settings": s.as_dict(),
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
@@ -234,6 +235,10 @@ PAGE = r"""<!doctype html>
            border:1px dashed var(--line); border-radius:11px; }
   .bar { height:5px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:7px; }
   .bar > i { display:block; height:100%; background:var(--accent); }
+  .warn-box { background:var(--card); border:1px solid var(--warn);
+              border-left:4px solid var(--warn); border-radius:9px;
+              padding:11px 14px; margin-bottom:12px; }
+  .warn-box b { color:var(--warn); }
   #toast { position:fixed; right:16px; bottom:16px; background:var(--card);
            border:1px solid var(--accent); border-radius:9px; padding:9px 13px;
            opacity:0; transition:opacity .2s; max-width:340px; }
@@ -252,7 +257,11 @@ PAGE = r"""<!doctype html>
     <button class="ghost" onclick="load()">refresh</button>
   </header>
 
+  <div id="warnings"></div>
+
   <div class="cards" id="capital"></div>
+
+  <div id="sizing"></div>
 
   <h2>My positions</h2>
   <div id="positions"></div>
@@ -367,6 +376,30 @@ function renderCapital() {
   ).join("");
 }
 
+function renderWarnings() {
+  $("warnings").innerHTML = (S.warnings || []).map(w =>
+    '<div class="warn-box"><b>&#9888; Check this</b><div style="margin-top:4px">'
+    + esc(w) + '</div></div>').join("");
+}
+
+function renderSizing() {
+  const z = S.sizing || {};
+  const grew = z.effective_bankroll - z.started_at;
+  $("sizing").innerHTML = '<div class="card" style="margin-top:10px"><div class="row">'
+    + '<span class="k">Next stake</span>'
+    + '<b style="font-size:17px">' + usd(z.next_stake) + '</b>'
+    + '<span class="dim">' + esc(z.basis) + '</span>'
+    + (z.limited_by ? '<span class="warn">limited by ' + esc(z.limited_by) + '</span>' : '')
+    + '<span class="grow"></span>'
+    + (z.compounding
+        ? '<span class="dim">compounding on ' + usd(z.effective_bankroll, 0)
+          + ' <span class="' + sign(grew) + '">(' + (grew >= 0 ? '+' : '') + usd(grew, 0)
+          + ')</span></span>'
+        : '<span class="dim">flat sizing</span>')
+    + (z.ceiling ? '<span class="tag">ceiling ' + usd(z.ceiling, 0) + '</span>' : '')
+    + '</div></div>';
+}
+
 function renderPositions() {
   if (!S.positions.length) {
     $("positions").innerHTML = '<div class="empty">No open positions. '
@@ -382,11 +415,15 @@ function renderPositions() {
       : 'waiting for the stop-win';
     const timestop = p.timestop_left_sec
       ? ' · time-stop in ' + Math.ceil(p.timestop_left_sec / 60) + 'm' : '';
+    const env = p.envelope || {};
+    const envelope = env.idle > 0
+      ? ' · ' + usd(env.idle) + ' idle in the operation, ready for a copied re-buy'
+      : '';
     return '<tr>'
       + '<td><b>' + esc(p.symbol || short(p.token_address)) + '</b>'
         + (armed ? '<span class="tag armed">trailing</span>' : '')
         + (p.paper ? '<span class="tag">paper</span>' : '')
-        + '<div class="dim">' + esc(exit) + esc(timestop) + '</div></td>'
+        + '<div class="dim">' + esc(exit) + esc(timestop) + esc(envelope) + '</div></td>'
       + '<td>' + qty(p.qty) + '</td>'
       + '<td>' + Number(p.entry_price).toPrecision(4) + '</td>'
       + '<td>' + Number(p.price_now).toPrecision(4) + '</td>'
@@ -666,7 +703,8 @@ async function load() {
       if (!FLOW[t.address] && t.flow)
         FLOW[t.address] = { kind: "trades", rows: t.flow.rows, more: t.flow.more };
     });
-    renderCapital(); renderPositions(); renderRules();
+    renderWarnings(); renderCapital(); renderSizing();
+    renderPositions(); renderRules();
     renderTargets(); renderSettings(); renderSkips(); renderClosed();
   } catch (e) { toast("Could not reach the dashboard server: " + e.message); }
 }
