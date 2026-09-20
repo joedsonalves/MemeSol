@@ -151,7 +151,12 @@ CREATE TABLE IF NOT EXISTS positions (
     paper           INTEGER NOT NULL DEFAULT 1,   -- 1 until real money bought it
     order_id        TEXT NOT NULL DEFAULT '',
     -- the counterfactual ADR 002 promised to measure
-    stopwin_price   REAL NOT NULL DEFAULT 0
+    stopwin_price   REAL NOT NULL DEFAULT 0,
+    -- a mimicked position is an *operation* with its own capital envelope:
+    -- what it was given, and what is sitting idle inside it after a copied
+    -- sell. A re-buy spends from the idle part, never from a fresh stake.
+    envelope_usd      REAL NOT NULL DEFAULT 0,
+    envelope_free_usd REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_positions_state ON positions(state, opened_at DESC);
 
@@ -249,6 +254,8 @@ def update(conn: sqlite3.Connection, table: str, data: dict, where: str, args: I
 #: none, so each one is attempted and its "duplicate column" refusal ignored.
 MIGRATIONS = (
     ("positions", "initial_cost_usd", "REAL NOT NULL DEFAULT 0"),
+    ("positions", "envelope_usd", "REAL NOT NULL DEFAULT 0"),
+    ("positions", "envelope_free_usd", "REAL NOT NULL DEFAULT 0"),
     ("target_stats", "token_num", "INTEGER NOT NULL DEFAULT 0"),
     ("target_stats", "avg_hold_sec", "REAL NOT NULL DEFAULT 0"),
     ("target_stats", "native_balance", "REAL NOT NULL DEFAULT 0"),
@@ -267,6 +274,10 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute(
         "UPDATE positions SET initial_cost_usd = entry_cost_usd + proceeds_usd "
         "WHERE initial_cost_usd = 0"
+    )
+    # A position opened before operations existed was given exactly its stake.
+    conn.execute(
+        "UPDATE positions SET envelope_usd = initial_cost_usd WHERE envelope_usd = 0"
     )
 
 
