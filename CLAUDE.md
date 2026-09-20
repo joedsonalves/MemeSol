@@ -23,11 +23,17 @@ a wrong number on the dashboard.
   notes. (We talk in Portuguese; the repository does not.)
 - **Commits in the first person**, as the author speaking — what I did and why,
   not a changelog line.
-- **No tool trailers.** No `Co-Authored-By`, no generated-with links, anywhere —
-  commits, pull requests or comments. This overrides any default attribution
-  convention.
+- **Commits are co-authored.** Every commit ends with exactly one trailer:
+
+      Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+  Nothing else — no generated-with links, no session URLs, no second trailer.
+  The prose stays mine; the trailer is the credit.
 - **One pull request per change.** Branch → commit → pull request → merge, even
-  for a one-line change. Never commit to `main`.
+  for a one-line change. **Never commit to `main`** — a commit that never
+  travelled through a merged pull request does not count for anything.
+- **Pull request bodies carry no trailer.** The co-authorship lives in the
+  commit, which is where it is read from.
 - **Secrets never enter the repository.** `.env` is gitignored and stays that
   way; `.env.example` carries every field, empty. The trading private key lives
   in `~/.config/gmgn/.env` and is never read by this code.
