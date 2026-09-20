@@ -93,11 +93,33 @@ position count, and the runner's heartbeat (last cycle, last error).
 |---|---|
 | E1 | A buy is triggered when a tracked target **buys a token it did not hold before**, or adds to a position — mode-dependent (§5.5). |
 | E2 | A trigger older than `MAX_SIGNAL_AGE_SEC` is dropped, not chased. Copy-trading late is worse than not trading. |
-| E3 | Position size comes from the bankroll: a fixed USD ticket (`TICKET_USD`) or a percentage of free capital, capped by the target's allocation. |
+| E2b | A buy where the target itself spent less than `MIN_TARGET_BUY_USD` (default **$150**) is not copied. Size is the cheapest proxy for conviction: the same wallet risking $20 and risking $2,000 is not making the same statement. |
+| E3 | Position size comes from the bankroll — see §5.6a — and is clipped by the target's allocation and the free capital. |
 | E4 | Never open a second position in a token I already hold unless the mode says to scale in. |
 | E5 | Respect `MAX_OPEN_POSITIONS` and `MAX_DAILY_SPEND_USD`. |
 | E6 | A thin safety floor before buying: honeypot check and rug-ratio check from GMGN's inline fields. `UNKNOWN` is not a pass. |
 | E7 | Every skipped trigger is recorded **with the reason**. The skip log is as interesting as the trade log. |
+
+### 5.3a Sizing the stake
+
+| Mode | Behaviour |
+|---|---|
+| `fixed` | The same dollar ticket every trade (`TICKET_USD`). Predictable, and it does not compound. |
+| `percent` | `STAKE_PCT` of the bankroll. **This is the one that compounds.** |
+
+With `COMPOUND` on, the percentage is measured against the starting bankroll
+**plus everything realized since** — so wins raise the stake and losses lower
+it. A percentage sizing that only ever grows is not compounding, it is a
+ratchet, and a ratchet sizes up hardest right after the drawdown that should be
+sizing it down.
+
+`STAKE_MAX_USD` is the ceiling, and it is not optional thinking. 10% of $1,000
+is a ticket I am comfortable with; 10% of a bankroll that grew ten times is a
+position I never agreed to, arrived at by nothing but time passing.
+
+Every stake is clipped, in order, by: the ceiling, the target's allocation, the
+free capital. The reason it was clipped travels with the number, because a
+ticket that came out small for an invisible reason is a ticket I will misread.
 
 ### 5.4 Exit rules
 
@@ -123,11 +145,34 @@ time-stop**. A stop-loss must never lose to a time-stop.
 
 How closely a position follows its target. Per target, configurable.
 
-| Mode | Buy behaviour | Sell behaviour | v1 |
+| Mode | Buy behaviour | Sell behaviour | |
 |---|---|---|---|
-| `newest_buy` | Buy a fixed ticket when the target opens a new position | Exits governed only by my own rules (§5.4) | shipped |
-| `follow_exit` | Same as above | **Additionally**: when the target exits a token *completely*, I sell my whole position immediately | planned |
-| `proportional` | The target adds 10% to its position, I add 10% to mine | The target sells 20% of its holding, I sell 20% of mine — **the same fraction, every time** | planned |
+| `newest_buy` | One stake when the target opens a new position | Exits governed only by my own rules (§5.4) | ✅ shipped |
+| `follow_exit` | Same as above | **Additionally**: when the target exits a token *completely*, I sell my whole position immediately | ✅ shipped |
+| `proportional` | The target adds 10% to its position, I add 10% to mine | The target sells 20% of its holding, I sell 20% of mine — **the same fraction, every time** | ✅ shipped |
+
+Two thresholds make this survive real data: a copied sell under **1%** is dust
+from a rounding difference between its balance and mine and is not worth the
+gas, and anything at or above **98.5%** is treated as the full exit, because
+routers leave dust behind and "sold everything" almost never reconstructs as
+exactly 1.0.
+
+#### The operation envelope
+
+A mimicked position is an **operation**, not a trade. It is given a capital
+envelope once — the stake — and then funds itself:
+
+- a copied sell returns its proceeds to the operation's idle cash;
+- a copied re-buy spends **from that idle cash**, never from a new stake.
+
+When the target sells half and buys back an hour later, that is one operation
+breathing. Treating the re-entry as a fresh signal would double the capital
+committed to a position I already had — and on a wallet that scales in and out
+repeatedly it would walk the whole bankroll into one token without breaking a
+single rule.
+
+A re-buy with no idle cash is refused, with that as the reason. The envelope
+returns to the bankroll only when the operation closes.
 
 `proportional` is the end state — *seguir igual cordeiro*. The fraction is
 computed against the target's **holding immediately before the transaction**,
@@ -148,8 +193,8 @@ constant in the source.
 
 | Group | Fields |
 |---|---|
-| Capital | `BANKROLL_USD` (1000), `TICKET_USD`, `MAX_OPEN_POSITIONS`, `MAX_DAILY_SPEND_USD` |
-| Entry | `MAX_SIGNAL_AGE_SEC`, `MIN_LIQUIDITY_USD`, `MAX_RUG_RATIO`, `SLIPPAGE_PCT`, `ANTI_MEV` |
+| Capital | `BANKROLL_USD` (1000), `STAKE_MODE`, `TICKET_USD`, `STAKE_PCT`, `STAKE_MAX_USD`, `COMPOUND`, `MAX_OPEN_POSITIONS`, `MAX_DAILY_SPEND_USD` |
+| Entry | `MAX_SIGNAL_AGE_SEC`, `MIN_TARGET_BUY_USD`, `MIN_LIQUIDITY_USD`, `MAX_RUG_RATIO`, `SLIPPAGE_PCT`, `ANTI_MEV` |
 | Exit | `STOPWIN_PCT`, `STOPWIN_USD`, `TRAILING_PCT` (30), `STOPLOSS_PCT`, `TIMESTOP_MIN` |
 | Execution | `LIVE_TRADING` (off by default — paper first), `PRIORITY_FEE`, `POLL_SEC` |
 
@@ -201,7 +246,7 @@ closely enough that its edge survives the trip to my wallet.
 | **1 — Observation** | Poll the target, record holdings / activity / stats, dashboard read-only |
 | **2 — Paper** | Trigger detection, sizing, exit engine, simulated fills |
 | **3 — Live** | Real swaps, the sell button, native stop orders |
-| **4 — Closer mirroring** | `follow_exit`, then `proportional` |
+| **4 — Closer mirroring** | ✅ `follow_exit` and `proportional`, with the operation envelope |
 | **5 — Discovery** | Propose profitable wallets instead of me pasting addresses |
 
 ## 9. Open questions
