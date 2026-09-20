@@ -125,6 +125,24 @@ FIELDS: tuple[Field, ...] = (
     Field("FIND_TRADERS_PER_TOKEN", "Find", "int", 50, "Traders per token",
           "How deep to read each token's profit ranking. Free, in call terms - "
           "one call returns up to 100 either way."),
+    Field("FIND_MOONSHOT_X", "Find", "float", 10.0, "A moonshot is",
+          "The multiple that counts as a big shot. 10 = a token that returned "
+          "ten times what it cost. A wallet that buys at a $20k market cap and "
+          "sells at $2m did 100x - a 9,900% return on that one token.", "x"),
+    Field("FIND_MIN_BEST_MULTIPLE", "Find", "float", 0.0, "Min best multiple",
+          "Require the wallet to have landed at least one token at this "
+          "multiple. This is the gate that finds big-shot hunters rather than "
+          "scalpers: blended ROI hides them, because one 100x alongside fifty "
+          "small losses averages down to nothing. 0 = do not require one.", "x"),
+    Field("FIND_MIN_HOLD_HOURS", "Find", "float", 0.0, "Min average hold",
+          "Filter out wallets that are in and out within minutes. A big-shot "
+          "hunter holds; a scalper does not. 0 = any holding period.", "h"),
+    Field("FIND_RANK_BY", "Find", "choice", "realized", "Rank the shortlist by",
+          "realized = most money made. roi = best return on cost. "
+          "best_multiple = biggest single-token result. moonshots = most "
+          "tokens above the moonshot bar. The last two are the ones that "
+          "surface big-shot hunters.",
+          choices=("realized", "roi", "best_multiple", "moonshots")),
     Field("FIND_MIN_REALIZED_USD", "Find", "float", 5000.0, "Min realised profit",
           "Money actually taken off the table in the period, not paper gains. "
           "0 = no floor.", "$"),

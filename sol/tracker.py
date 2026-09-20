@@ -104,6 +104,7 @@ def snapshot_holdings(conn: sqlite3.Connection, address: str, limit: int = 50) -
             "unrealized_profit": _num(item.get("unrealized_profit")),
             "total_profit": _num(item.get("total_profit")),
             "total_profit_pnl": _num(item.get("total_profit_pnl")),
+            "realized_profit_pnl": _num(item.get("realized_profit_pnl")),
             "buys": _int(item.get("history_total_buys")),
             "sells": _int(item.get("history_total_sells")),
             "transfer_ins": _int(item.get("history_total_transfer_ins")),
