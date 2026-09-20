@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-16a34a?style=flat-square)](#no-dependencies-on-purpose)
-[![Tests](https://img.shields.io/badge/tests-33%20passing-16a34a?style=flat-square&logo=pytest&logoColor=white)](tests/)
+[![Tests](https://img.shields.io/badge/tests-66%20passing-16a34a?style=flat-square&logo=pytest&logoColor=white)](tests/)
 [![Build step](https://img.shields.io/badge/build%20step-none-16a34a?style=flat-square)](#quick-start)
 
 [![Chain](https://img.shields.io/badge/chain-Solana-14F195?style=flat-square&logo=solana&logoColor=white)](#what-it-does)
@@ -26,7 +26,8 @@
 [![Settings](https://img.shields.io/badge/live%20settings-21-0ea5e9?style=flat-square)](sol/settings.py)
 [![Code](https://img.shields.io/badge/code-3.4k%20lines-64748b?style=flat-square)](sol/)
 [![Vault](https://img.shields.io/badge/vault-9%20notes-7c3aed?style=flat-square&logo=obsidian&logoColor=white)](MemeSol-Vault/)
-[![Status](https://img.shields.io/badge/status-phase%201%20%C2%B7%20observing-ec4899?style=flat-square)](PRD.md#8-phases)
+[![Status](https://img.shields.io/badge/status-phase%205%20%C2%B7%20discovery-ec4899?style=flat-square)](PRD.md#8-phases)
+[![Audit](https://img.shields.io/badge/wallet%20audit-Claude-a855f7?style=flat-square)](sol/verify.py)
 
 </div>
 
@@ -58,6 +59,8 @@ wallets, buy what they buy, and leave on my terms.
 | **Copies** | the newest token a target buys — sized against a fixed bankroll, never chasing a signal older than the age gate |
 | **Refuses** | loudly, and writes down why: too late, already holding, position cap, daily cap, thin liquidity, honeypot |
 | **Exits** | on a stop-win that *arms a 30% trailing stop* instead of selling, plus a stop-loss, a time-stop, and a sell button that always wins |
+| **Finds** | candidate wallets on its own — harvested from GMGN's Smart Money and KOL streams, priced in one batched call, screened against four gates, and shortlisted for me to approve |
+| **Audits** | any wallet, asking the question that matters: is this skill I can ride, or a wallet built to be copied? Evidence gathered deterministically, judged by Claude, sealed on a pass |
 | **Shows** | every number on one local page: the target's profitability, what it holds, its per-token buy/sell/transfer counts, my positions, and everything I refused |
 
 ## The exits
@@ -152,6 +155,7 @@ button.
 | **My positions** | quantity, entry, current price, cost, value, P&L in $ and %, which target it came from, the trailing peak and floor, the time-stop countdown — and **25 / 50 / 75 / SELL** buttons |
 | **Exit rules** | how the four rules currently stand, rendered as **off** rather than `0` |
 | **Targets** | realized P&L, P&L ratio, win rate, buys/sells, average hold, SOL left — then every token held, **with quantity, value, cost, realized, unrealized, and its buy / sell / transfer-in / transfer-out counts** — then its recent flow, with the fraction each sell represented |
+| **Find** | candidate wallets with realised P&L, ROI, buy/sell counts, their audit verdict, a link to open them on GMGN — and **add as target** |
 | **Refused trades** | every trigger I did not take, and why |
 | **Settings** | all 21, grouped, with help text, saved without a restart |
 
@@ -227,6 +231,9 @@ sol/gmgn.py        the only module that shells out to gmgn-cli
 sol/wallets.py     the targets, their allocation and their mirror mode
 sol/tracker.py     reading a target: activity, holdings, stats, balance walk
 sol/mirror.py      which of its buys are worth copying - and why not
+sol/mimic.py       following a target in and out, fraction for fraction
+sol/find.py        harvesting and screening candidate wallets
+sol/verify.py      the skill-or-bait audit, judged by Claude
 sol/positions.py   my positions and their P&L
 sol/exits.py       the exit engine, pure and fully tested
 sol/trade.py       the only module that spends money
@@ -241,7 +248,7 @@ rules, and the traps that already cost something. Read
 ## Testing
 
 ```bash
-pytest -q        # 33 passing
+pytest -q        # 66 passing
 ```
 
 Every test encodes a real mistake: a trailing stop measured from entry instead
