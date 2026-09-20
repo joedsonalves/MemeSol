@@ -131,11 +131,16 @@ def _created_tokens(address: str) -> dict:
 
 def evidence(conn: sqlite3.Connection, address: str, fresh: bool = True) -> dict:
     """Everything known about the wallet, as facts with no judgement attached."""
+    read_error = ""
     if fresh:
         try:
             tracker.poll(conn, address, periods=("7d", "30d"))
-        except MemeSolError:
-            pass          # work with what is already stored rather than fail
+        except Exception as exc:
+            # Work with whatever is already stored rather than fail outright -
+            # but *say* that the read failed. An empty evidence pack and a
+            # genuinely dormant wallet look identical, and the difference
+            # decides whether "no data" is a red flag or a broken call.
+            read_error = f"{type(exc).__name__}: {exc}"[:300]
 
     stats = {}
     for period in ("7d", "30d"):
@@ -160,6 +165,7 @@ def evidence(conn: sqlite3.Connection, address: str, fresh: bool = True) -> dict
     return {
         "address": address,
         "chain": config.CHAIN,
+        "read_error": read_error or None,
         "stats": stats,
         "holdings": _holdings_signals(conn, address),
         "activity_sample": _activity_signals(conn, address),
@@ -196,6 +202,9 @@ Weigh the evidence below. Pay particular attention to:
   position trader. Neither is bad, but they are different things to copy.
 - **Transfers.** Large transfer-in counts are usually fee-share or airdrop
   drips, not trading. They should not be read as activity.
+- **`read_error`.** If that field is set, the data fetch itself failed and the
+  evidence is incomplete through no fault of the wallet. Say so, and return
+  "caution" - absence of data is not evidence of anything.
 
 Be sceptical but fair, and say what would change your mind. If the evidence is
 thin, say so and return "caution" rather than guessing - the person will read a
@@ -230,7 +239,8 @@ def ask(evidence_pack: dict, timeout: int = TIMEOUT_SEC) -> dict:
     try:
         done = subprocess.run(
             [binary, "-p", prompt, "--output-format", "json"],
-            capture_output=True, text=True, timeout=timeout, shell=False)
+            capture_output=True, text=True, timeout=timeout, shell=False,
+            encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired as exc:
         raise MemeSolError(f"the verification timed out after {timeout}s") from exc
 
