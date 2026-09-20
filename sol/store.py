@@ -213,6 +213,31 @@ CREATE TABLE IF NOT EXISTS verifications (
 CREATE INDEX IF NOT EXISTS idx_verifications_addr
     ON verifications(address, at DESC);
 
+-- Wallets the finder turned up, including the ones it rejected. Keeping the
+-- rejects is the point: "what did my gates cost me" is a question I can only
+-- answer if the answers are still here.
+CREATE TABLE IF NOT EXISTS candidates (
+    address         TEXT PRIMARY KEY,
+    source          TEXT NOT NULL DEFAULT '',   -- smartmoney / kol
+    tags            TEXT NOT NULL DEFAULT '',
+    name            TEXT NOT NULL DEFAULT '',
+    trades_seen     INTEGER NOT NULL DEFAULT 0, -- times it appeared in a sweep
+    first_seen      INTEGER NOT NULL,
+    last_seen       INTEGER NOT NULL,
+    screened_at     INTEGER,
+    realized_profit REAL NOT NULL DEFAULT 0,
+    total_profit    REAL NOT NULL DEFAULT 0,
+    total_cost      REAL NOT NULL DEFAULT 0,
+    roi             REAL NOT NULL DEFAULT 0,
+    buys            INTEGER NOT NULL DEFAULT 0,
+    sells           INTEGER NOT NULL DEFAULT 0,
+    period          TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'new',  -- new/shortlisted/rejected/added/dismissed
+    reject_reason   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_candidates_status
+    ON candidates(status, realized_profit DESC);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

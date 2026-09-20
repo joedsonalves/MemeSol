@@ -104,6 +104,25 @@ FIELDS: tuple[Field, ...] = (
     Field("TIMESTOP_MIN", "Exit", "float", 0.0, "Time-stop",
           "Sell after this many minutes regardless of price. 0 = off.", "min"),
 
+    # --- finding new targets ---------------------------------------------
+    Field("FIND_PERIOD", "Find", "choice", "7d", "Measured over",
+          "The window the finder judges a candidate on. 7d rewards wallets hot "
+          "right now; 30d rewards ones that have kept it up.",
+          choices=("1d", "7d", "30d", "all")),
+    Field("FIND_MIN_REALIZED_USD", "Find", "float", 5000.0, "Min realised profit",
+          "Money actually taken off the table in the period, not paper gains. "
+          "0 = no floor.", "$"),
+    Field("FIND_MIN_ROI", "Find", "float", 0.25, "Min return on cost",
+          "Realised profit divided by what was spent to make it. 0.25 = +25%. "
+          "A wallet can make five figures and still be barely profitable if it "
+          "turned over millions to do it. 0 = no floor."),
+    Field("FIND_MIN_SELLS", "Find", "int", 5, "Min sells",
+          "A wallet that has never sold has never proven anything - its profit "
+          "is a price, not a result. 0 = no floor."),
+    Field("FIND_MAX_BUYS", "Find", "int", 800, "Max buys",
+          "Above this the wallet is trading faster than I can copy; my fills "
+          "would never land where its did. 0 = no ceiling."),
+
     # --- execution -------------------------------------------------------
     Field("LIVE_TRADING", "Execution", "bool", False, "Live trading",
           "Off = paper. Every decision still runs and is recorded; only the "
