@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import (budget, config, exits, gmgn, mimic, mirror, positions,
-               settings, sizing, store, trade, wallets)
+               settings, sizing, store, trade, verify, wallets)
 from .errors import MemeSolError
 
 _lock = threading.Lock()
@@ -124,6 +124,7 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
         "flow_counts": flow_counts(conn, target["address"]),
         "modes": list(wallets.MODES),
         "mode_help": dict(wallets.MODE_HELP),
+        "verification": verify.latest(conn, target["address"]),
     }
 
 
@@ -259,6 +260,29 @@ PAGE = r"""<!doctype html>
                box-shadow:0 10px 28px rgba(0,0,0,.22); white-space:normal; }
   .info:hover .tip { display:block; }
   .info.right .tip { left:auto; right:-8px; }
+  /* The verified seal. Gradient rather than a flat colour because it has to
+     read as a badge at 16px, next to a label, without a caption. */
+  .seal { display:inline-flex; width:17px; height:17px; border-radius:50%;
+          align-items:center; justify-content:center; color:#fff; font-size:10px;
+          font-weight:700; margin-left:6px; vertical-align:middle; flex:none;
+          cursor:help; position:relative;
+          background:linear-gradient(135deg,#ff4ecd 0%,#a855f7 55%,#6d3bd6 100%);
+          box-shadow:0 0 0 2px var(--card), 0 2px 8px rgba(168,85,247,.45); }
+  .seal.caution { background:linear-gradient(135deg,#f59e0b,#b26a00);
+                  box-shadow:0 0 0 2px var(--card); }
+  .seal.fail { background:linear-gradient(135deg,#f87171,#c0392b);
+               box-shadow:0 0 0 2px var(--card); }
+  .seal .tip { display:none; position:absolute; top:135%; left:-8px; width:330px;
+               max-width:78vw; background:var(--card); border:1px solid var(--accent);
+               border-radius:10px; padding:10px 12px; font-size:11px; font-weight:400;
+               line-height:1.55; color:var(--text); text-align:left; z-index:70;
+               box-shadow:0 10px 28px rgba(0,0,0,.22); }
+  .seal:hover .tip { display:block; }
+  .verdict { font-size:11px; letter-spacing:.04em; }
+  .spin { display:inline-block; width:11px; height:11px; border-radius:50%;
+          border:2px solid var(--line); border-top-color:var(--accent);
+          animation:spin .8s linear infinite; margin-right:6px; vertical-align:-1px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   .warn-box { background:var(--card); border:1px solid var(--warn);
               border-left:4px solid var(--warn); border-radius:9px;
               padding:11px 14px; margin-bottom:12px; }
@@ -557,6 +581,7 @@ function renderTargets() {
 
     return '<div class="card" style="margin-bottom:16px">'
       + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>'
+      + sealFor(t.verification)
       + '<span class="dim">' + esc(t.address) + '</span>'
       + info((t.modes || []).map(m => m.toUpperCase() + ' \u2014 '
           + ((t.mode_help || {})[m] || '')).join('\n\n'))
@@ -571,6 +596,7 @@ function renderTargets() {
       + '<span class="grow"></span>'
       + '<button class="ghost" onclick="pause(\'' + t.address + '\',' + (t.active ? 'false' : 'true')
         + ')">' + (t.active ? 'pause' : 'resume') + '</button>'
+      + verifyLine(t)
       + '<button class="ghost" onclick="removeTarget(\'' + t.address + '\')">remove</button>'
       + '</div>'
       + (t.note ? '<div class="dim" style="margin:6px 0 10px">' + esc(t.note) + '</div>' : '')
@@ -651,6 +677,51 @@ function moreFlow(address) {
 async function setMode(address, mode) {
   try { await post("/api/targets/mode", { address, mode }); toast("Mode: " + mode); load(); }
   catch (e) { toast(e.message); }
+}
+
+// A pass is a reason to look closer, never a reason to stop looking - so the
+// tooltip carries the reasoning and the caveat, not just the word.
+function sealFor(v) {
+  if (!v || v.status !== "done" || !v.verdict) return "";
+  const mark = v.verdict === "pass" ? "\u2713" : v.verdict === "caution" ? "!" : "\u2715";
+  const klass = v.verdict === "pass" ? "" : " " + v.verdict;
+  const body = '<b>' + esc(v.verdict.toUpperCase()) + ' \u00b7 ' + v.score + '/100</b>'
+    + '<div style="margin:5px 0 7px">' + esc(v.headline) + '</div>'
+    + (v.reasons || []).slice(0, 4).map(r => '\u2022 ' + esc(r)).join('<br>')
+    + ((v.red_flags || []).length
+        ? '<div style="margin-top:7px;color:var(--warn)"><b>Red flags</b><br>'
+          + v.red_flags.slice(0, 4).map(r => '\u2022 ' + esc(r)).join('<br>') + '</div>'
+        : '')
+    + '<div style="margin-top:8px;color:var(--dim)">Checked ' + ago(v.at)
+    + ' ago by Claude, from on-chain evidence. A heuristic read, not an audit '
+    + '\u2014 it cannot see an off-chain arrangement.</div>';
+  return '<span class="seal' + klass + '">' + mark + '<span class="tip">' + body
+    + '</span></span>';
+}
+
+function verifyLine(t) {
+  const v = t.verification;
+  if (v && v.status === "running")
+    return '<span class="dim"><span class="spin"></span>auditing this wallet\u2026 '
+      + 'this takes a minute or two</span>';
+  const label = v && v.status === "done" ? "re-verify" : "verify wallet";
+  const failed = v && v.status === "failed"
+    ? '<span class="down">verification failed: ' + esc(v.headline) + '</span>' : '';
+  const verdict = v && v.status === "done"
+    ? '<span class="verdict ' + (v.verdict === "pass" ? "up" : v.verdict === "fail" ? "down" : "warn")
+      + '">' + esc(v.verdict) + ' \u00b7 ' + v.score + '/100</span>' : '';
+  return verdict + failed
+    + '<button class="ghost" onclick="verifyWallet(&quot;' + t.address + '&quot;)">'
+    + label + '</button>';
+}
+
+async function verifyWallet(address) {
+  try {
+    await post("/api/verify", { address });
+    toast("Auditing the wallet - this takes a minute or two");
+    load();
+    setTimeout(load, 15000);
+  } catch (e) { toast(e.message); }
 }
 
 function targetForm() {
@@ -853,6 +924,18 @@ class Handler(BaseHTTPRequestHandler):
                                 label=payload.get("label", ""),
                                 allocation_usd=float(payload.get("allocation_usd") or 0))
                     self._json({"ok": True})
+                elif path == "/api/verify":
+                    address = str(payload.get("address") or "")
+                    if not wallets.get(conn, address):
+                        self._json({"error": "not a tracked wallet"}, 400)
+                    else:
+                        current = verify.latest(conn, address)
+                        if current and current["status"] == "running":
+                            self._json({"ok": True, "already": True})
+                        else:
+                            threading.Thread(target=run_verification,
+                                             args=(address,), daemon=True).start()
+                            self._json({"ok": True, "started": True})
                 elif path == "/api/targets/mode":
                     wallets.set_mode(conn, payload["address"], payload["mode"])
                     self._json({"ok": True})
@@ -868,6 +951,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(exc)}, 400)
         except (KeyError, ValueError, TypeError) as exc:
             self._json({"error": f"bad request: {exc}"}, 400)
+
+
+def run_verification(address: str) -> None:
+    """Audit a wallet on a background thread, with its own connection.
+
+    Its own connection and its own thread because the audit takes minutes:
+    holding the dashboard's lock for that long would freeze every other page,
+    and a dashboard that freezes while thinking is a dashboard I stop trusting.
+    """
+    conn = store.connect()
+    try:
+        verify.run(conn, address)
+    except Exception:
+        pass            # the failure is already recorded on the row
+    finally:
+        conn.close()
 
 
 def serve(host: str | None = None, port: int | None = None) -> None:

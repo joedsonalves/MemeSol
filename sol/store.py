@@ -194,6 +194,25 @@ CREATE TABLE IF NOT EXISTS api_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_api_calls_at ON api_calls(at DESC);
 
+-- A verdict on whether a wallet is worth copying, with the evidence it was
+-- based on stored alongside it. When a verdict looks wrong later, I need to
+-- know whether the facts changed or the reading did.
+CREATE TABLE IF NOT EXISTS verifications (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    address              TEXT NOT NULL,
+    at                   INTEGER NOT NULL,
+    status               TEXT NOT NULL DEFAULT 'running',  -- running/done/failed
+    verdict              TEXT NOT NULL DEFAULT '',         -- pass/caution/fail
+    score                INTEGER NOT NULL DEFAULT 0,
+    headline             TEXT NOT NULL DEFAULT '',
+    reasons              TEXT NOT NULL DEFAULT '[]',
+    red_flags            TEXT NOT NULL DEFAULT '[]',
+    would_change_my_mind TEXT NOT NULL DEFAULT '',
+    evidence             TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_verifications_addr
+    ON verifications(address, at DESC);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

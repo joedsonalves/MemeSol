@@ -218,6 +218,21 @@ def activity(wallet: str, kinds: tuple[str, ...] = ("buy", "sell", "transferIn",
     return {"activities": payload.get("activities") or [], "next": payload.get("next") or ""}
 
 
+def created_tokens(wallet: str) -> dict:
+    """Tokens this wallet launched itself.
+
+    The most important question when deciding whether to copy a wallet: one
+    trading profitably in coins it created is the house, not a trader.
+    """
+    payload = run("portfolio", "created-tokens", "--chain", config.CHAIN,
+                  "--wallet", wallet)
+    if isinstance(payload, list):
+        return {"tokens": payload}
+    if not isinstance(payload, dict):
+        raise BadResponse("created-tokens: expected an object")
+    return payload
+
+
 def stats(wallet: str, period: str = "7d") -> dict:
     payload = run("portfolio", "stats", "--chain", config.CHAIN,
                   "--wallet", wallet, "--period", period)
