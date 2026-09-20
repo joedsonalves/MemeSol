@@ -172,6 +172,7 @@ def state(conn: sqlite3.Connection) -> dict:
         },
         "api": {**store.call_usage(conn), "plan": s.gmgn_plan,
                 "budget_headroom": budget.headroom(),
+                "hourly_limit": int(s.max_calls_per_hour or 0),
                 "cooldown": gmgn.cooldown_remaining()},
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
         "now": store.now(),
@@ -531,8 +532,11 @@ function renderApi() {
   $("api").innerHTML = '<div class="card" style="margin-top:10px"><div class="row">'
     + '<span class="k">GMGN</span>' + info(tip)
     + '<span class="tag">' + esc(a.plan || 'free') + ' plan</span>'
-    + '<span class="dim">' + (hour.calls || 0) + ' calls this hour \u00b7 '
-      + (day.calls || 0) + ' today \u00b7 ' + (day.weight || 0) + ' weight</span>'
+    + '<span class="' + (a.hourly_limit && hour.calls > a.hourly_limit * 0.8
+        ? 'warn' : 'dim') + '">' + (hour.calls || 0) + ' calls this hour'
+      + (a.hourly_limit ? ' of ' + a.hourly_limit : '')
+      + ' \u00b7 ' + (day.calls || 0) + ' today \u00b7 '
+      + (day.weight || 0) + ' weight</span>'
     + '<span class="grow"></span>'
     + (day.limited
         ? '<span class="down">' + day.limited + ' rate-limited today</span>'

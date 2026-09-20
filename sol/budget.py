@@ -108,19 +108,62 @@ class Bucket:
         return self.tokens
 
 
+class HourlyCeiling:
+    """A hard cap on calls per hour, independent of the per-second bucket.
+
+    The leaky bucket answers "may I call right now", and a loop running every
+    eight seconds can satisfy it forever while still making nine hundred calls
+    an hour. That is exactly what happened: a background job bounded at "two
+    calls per cycle" turned into 299 `portfolio holdings` calls in one hour,
+    because nothing was counting the hours.
+
+    A per-cycle bound is not a rate. This is.
+    """
+
+    def __init__(self, limit: int = 250) -> None:
+        self.limit = limit
+        self.calls: list[float] = []
+
+    def _trim(self) -> None:
+        cutoff = time.time() - 3600
+        self.calls = [t for t in self.calls if t > cutoff]
+
+    def used(self) -> int:
+        self._trim()
+        return len(self.calls)
+
+    def allows(self) -> bool:
+        return self.limit <= 0 or self.used() < self.limit
+
+    def charge(self) -> None:
+        self.calls.append(time.time())
+
+
 #: One bucket per process. The runner and the dashboard are separate processes
 #: and each keeps its own, which is why the safety margin is not optional.
 _bucket = Bucket()
+_ceiling = HourlyCeiling()
 
 
-def configure(plan: str) -> None:
-    global _bucket
+def configure(plan: str, hourly_limit: int | None = None) -> None:
+    global _bucket, _ceiling
     _bucket = Bucket(plan)
+    if hourly_limit is not None:
+        _ceiling = HourlyCeiling(int(hourly_limit))
 
 
 def take(args: tuple[str, ...], block: bool = True) -> bool:
-    return _bucket.take(weight_of(args), block=block)
+    if not _ceiling.allows():
+        return False
+    if not _bucket.take(weight_of(args), block=block):
+        return False
+    _ceiling.charge()
+    return True
 
 
 def headroom() -> float:
     return _bucket.headroom()
+
+
+def hourly() -> dict:
+    return {"used": _ceiling.used(), "limit": _ceiling.limit}

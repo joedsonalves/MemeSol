@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from typing import Any
 
 from . import gmgn, store, tags, wallets
@@ -265,6 +266,11 @@ def queue_state(conn: sqlite3.Connection) -> dict:
             "wallets": row.get("wallets", 0)}
 
 
+#: When the finder last did anything, in this process. The cycle is seconds
+#: long and finding is not urgent, so the two need different clocks.
+_last_tick: float = 0.0
+
+
 def tick(conn: sqlite3.Connection, s: Any) -> dict:
     """A little bit of finding, once per cycle.
 
@@ -273,8 +279,17 @@ def tick(conn: sqlite3.Connection, s: Any) -> dict:
     `FIND_CALLS_PER_CYCLE`, because copying a trade is always more urgent than
     finding a new wallet to copy.
     """
+    global _last_tick
     if not s.find_background:
         return {"screened": 0, "profiled": 0, "mined": 0}
+
+    # Bounded by the clock, not by the cycle. A cycle is a few seconds long;
+    # this is background work that should take hours and cost nothing.
+    interval = float(s.find_interval_sec or 0)
+    now = time.monotonic()
+    if interval and now - _last_tick < interval:
+        return {"screened": 0, "profiled": 0, "mined": 0}
+    _last_tick = now
 
     budget_left = max(0, int(s.find_calls_per_cycle or 0))
     done = {"screened": 0, "shortlisted": 0, "profiled": 0, "mined": 0, "found": 0}
