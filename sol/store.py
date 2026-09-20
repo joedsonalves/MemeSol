@@ -233,7 +233,18 @@ CREATE TABLE IF NOT EXISTS candidates (
     sells           INTEGER NOT NULL DEFAULT 0,
     period          TEXT NOT NULL DEFAULT '',
     status          TEXT NOT NULL DEFAULT 'new',  -- new/shortlisted/rejected/added/dismissed
-    reject_reason   TEXT NOT NULL DEFAULT ''
+    reject_reason   TEXT NOT NULL DEFAULT '',
+    -- The deep profile: what aggregate ROI cannot show. A wallet that turned
+    -- $1k into $100k on one token and lost small on forty others has a
+    -- mediocre blended ROI and is exactly the wallet worth finding.
+    profiled_at     INTEGER,
+    best_multiple   REAL NOT NULL DEFAULT 0,   -- biggest single-token result, e.g. 54.9
+    best_realized   REAL NOT NULL DEFAULT 0,   -- same, counting only what was sold
+    best_symbol     TEXT NOT NULL DEFAULT '',
+    moonshots       INTEGER NOT NULL DEFAULT 0, -- tokens above the moonshot bar
+    tokens_profiled INTEGER NOT NULL DEFAULT 0,
+    avg_hold_hours  REAL NOT NULL DEFAULT 0,
+    style           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_candidates_status
     ON candidates(status, realized_profit DESC);
@@ -325,6 +336,15 @@ def update(conn: sqlite3.Connection, table: str, data: dict, where: str, args: I
 #: none, so each one is attempted and its "duplicate column" refusal ignored.
 MIGRATIONS = (
     ("positions", "initial_cost_usd", "REAL NOT NULL DEFAULT 0"),
+    ("candidates", "profiled_at", "INTEGER"),
+    ("candidates", "best_multiple", "REAL NOT NULL DEFAULT 0"),
+    ("candidates", "best_realized", "REAL NOT NULL DEFAULT 0"),
+    ("candidates", "best_symbol", "TEXT NOT NULL DEFAULT ''"),
+    ("candidates", "moonshots", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidates", "tokens_profiled", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidates", "avg_hold_hours", "REAL NOT NULL DEFAULT 0"),
+    ("candidates", "style", "TEXT NOT NULL DEFAULT ''"),
+    ("target_holdings", "realized_profit_pnl", "REAL NOT NULL DEFAULT 0"),
     ("positions", "envelope_usd", "REAL NOT NULL DEFAULT 0"),
     ("positions", "envelope_free_usd", "REAL NOT NULL DEFAULT 0"),
     ("target_stats", "token_num", "INTEGER NOT NULL DEFAULT 0"),

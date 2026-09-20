@@ -132,6 +132,128 @@ def mine_one(conn: sqlite3.Connection, s: Any) -> dict | None:
     return {"found": found, "symbol": pending["symbol"]}
 
 
+# --- 2b. the deep profile ------------------------------------------------
+#
+# Blended ROI cannot see a big-shot hunter. A wallet that turned $1,000 into
+# $100,000 on one token and lost small on forty others has a mediocre average
+# and is exactly the wallet worth finding: one 100x against fifty equal losses
+# averages down to a 96% return, which looks like nothing.
+#
+# So the profile asks the question the average cannot: what is the *biggest
+# single thing this wallet has ever done*, and how often does it do it?
+
+def classify(best_multiple: float, hold_hours: float, moonshots: int,
+             moonshot_x: float) -> str:
+    """A style label, from how long it holds and how big it swings."""
+    if hold_hours and hold_hours < 1:
+        speed = "scalper"
+    elif hold_hours and hold_hours < 24:
+        speed = "day trader"
+    elif hold_hours:
+        speed = "swing trader"
+    else:
+        speed = "unknown pace"
+    if moonshots >= 2 and best_multiple >= moonshot_x:
+        return f"repeat big shots, {speed}"
+    if best_multiple >= moonshot_x:
+        return f"one big shot, {speed}"
+    if best_multiple >= 3:
+        return f"solid winners, {speed}"
+    return f"grinder, {speed}"
+
+
+def profile_one(conn: sqlite3.Connection, s: Any) -> dict | None:
+    """Read one shortlisted wallet's per-token results. One call. None when done.
+
+    `portfolio holdings` carries `total_profit_pnl` per token, which is the
+    multiple - the field that makes a 54x visible where the blended ROI showed
+    28%. It is one call per wallet, so this runs in the background like the
+    mining does.
+    """
+    pending = store.row(
+        conn,
+        "SELECT address FROM candidates WHERE status = 'shortlisted' "
+        "AND profiled_at IS NULL ORDER BY realized_profit DESC LIMIT 1")
+    if not pending:
+        return None
+    address = pending["address"]
+
+    try:
+        payload = gmgn.holdings(address, limit=50, include_closed=True)
+    except RateLimited:
+        return {"rate_limited": True}
+    except MemeSolError:
+        # Mark it profiled with nothing rather than retrying forever and
+        # blocking every wallet behind it in the queue.
+        conn.execute(
+            "UPDATE candidates SET profiled_at = ?, style = ? WHERE address = ?",
+            (store.now(), "could not read", address))
+        return {"address": address, "failed": True}
+
+    moonshot_x = float(s.find_moonshot_x or 10)
+    best = best_realized = 0.0
+    best_symbol = ""
+    moonshots = 0
+    rows = payload["list"]
+    for item in rows:
+        token = item.get("token") or {}
+        total = _num(item.get("total_profit_pnl")) + 1
+        realized = _num(item.get("realized_profit_pnl")) + 1
+        if total > best:
+            best, best_symbol = total, str(token.get("symbol") or "")[:20]
+        best_realized = max(best_realized, realized)
+        if total >= moonshot_x:
+            moonshots += 1
+
+    # How long it holds, computed from the same response rather than spending a
+    # second call on `portfolio stats`. Only closed positions count: a token it
+    # is still holding has no holding *period* yet, and including one would
+    # make every open position look like a short hold.
+    spans = []
+    for item in rows:
+        start = _num(item.get("start_holding_at"))
+        end = _num(item.get("end_holding_at"))
+        if start and end and end > start:
+            spans.append(end - start)
+    hold_hours = (sum(spans) / len(spans) / 3600) if spans else 0.0
+
+    conn.execute(
+        "UPDATE candidates SET profiled_at = ?, best_multiple = ?, "
+        "best_realized = ?, best_symbol = ?, moonshots = ?, "
+        "tokens_profiled = ?, avg_hold_hours = ?, style = ? WHERE address = ?",
+        (store.now(), round(best, 2), round(best_realized, 2), best_symbol,
+         moonshots, len(rows), round(hold_hours, 1),
+         classify(best, hold_hours, moonshots, moonshot_x), address))
+
+    # The profile can disqualify a wallet the cheap gates let through.
+    reason = ""
+    if s.find_min_best_multiple and best < float(s.find_min_best_multiple):
+        reason = (f"best single token was {best:.1f}x, floor "
+                  f"{float(s.find_min_best_multiple):.0f}x - it grinds, it does "
+                  f"not swing")
+    elif (s.find_min_hold_hours and hold_hours
+          and hold_hours < float(s.find_min_hold_hours)):
+        reason = (f"holds {hold_hours:.1f}h on average, floor "
+                  f"{float(s.find_min_hold_hours):.0f}h - too fast to be "
+                  f"hunting big shots")
+    if reason:
+        conn.execute(
+            "UPDATE candidates SET status = 'rejected', reject_reason = ? "
+            "WHERE address = ?", (reason, address))
+
+    return {"address": address, "best_multiple": best, "symbol": best_symbol,
+            "moonshots": moonshots, "rejected": bool(reason)}
+
+
+def profile_state(conn: sqlite3.Connection) -> dict:
+    row = store.row(
+        conn,
+        "SELECT COUNT(*) AS total, COALESCE(SUM(profiled_at IS NOT NULL), 0) "
+        "AS done FROM candidates WHERE status IN ('shortlisted', 'added')") or {}
+    return {"total": row.get("total", 0), "done": row.get("done", 0),
+            "pending": (row.get("total", 0) or 0) - (row.get("done", 0) or 0)}
+
+
 def queue_state(conn: sqlite3.Connection) -> dict:
     row = store.row(
         conn,
@@ -152,10 +274,10 @@ def tick(conn: sqlite3.Connection, s: Any) -> dict:
     finding a new wallet to copy.
     """
     if not s.find_background:
-        return {"screened": 0, "mined": 0}
+        return {"screened": 0, "profiled": 0, "mined": 0}
 
     budget_left = max(0, int(s.find_calls_per_cycle or 0))
-    done = {"screened": 0, "shortlisted": 0, "mined": 0, "found": 0}
+    done = {"screened": 0, "shortlisted": 0, "profiled": 0, "mined": 0, "found": 0}
 
     while budget_left and counts(conn)["new"]:
         try:
@@ -166,6 +288,15 @@ def tick(conn: sqlite3.Connection, s: Any) -> dict:
             break
         done["screened"] += batch["screened"]
         done["shortlisted"] += batch["shortlisted"]
+        budget_left -= 1
+
+    # Profiling before mining: knowing what the wallets I already have are
+    # actually like beats finding more wallets I know nothing about.
+    while budget_left:
+        result = profile_one(conn, s)
+        if result is None or result.get("rate_limited"):
+            break
+        done["profiled"] += 1
         budget_left -= 1
 
     while budget_left:
@@ -333,16 +464,26 @@ def screen(conn: sqlite3.Connection, s: Any, batch: int = 50) -> dict:
 
 # --- reading it back -----------------------------------------------------
 
-def shortlist(conn: sqlite3.Connection, limit: int = 40) -> list[dict]:
-    """The candidates worth my attention, best first.
+#: What "best first" means. Realised money is the safe default - a 900% return
+#: on $30 is noise and pure ROI would put it on top - but when the hunt is for
+#: big shots rather than steady grinding, the multiple is the ranking that
+#: finds them.
+RANKINGS = {
+    "realized": "realized_profit DESC",
+    "roi": "roi DESC",
+    "best_multiple": "best_multiple DESC, realized_profit DESC",
+    "moonshots": "moonshots DESC, best_multiple DESC",
+}
 
-    Ordered by realised profit rather than ROI: a 900% return on $30 is noise,
-    and ROI alone puts it above a wallet that made real money.
-    """
+
+def shortlist(conn: sqlite3.Connection, limit: int = 40,
+              rank_by: str = "realized") -> list[dict]:
+    """The candidates worth my attention, best first."""
+    order = RANKINGS.get(str(rank_by).strip().lower(), RANKINGS["realized"])
     rows = store.rows(
         conn,
         "SELECT * FROM candidates WHERE status IN ('shortlisted', 'added') "
-        "ORDER BY realized_profit DESC LIMIT ?", (limit,))
+        f"ORDER BY {order} LIMIT ?", (limit,))
     for row in rows:
         row["gmgn_url"] = GMGN_WALLET_URL.format(address=row["address"])
     return rows
