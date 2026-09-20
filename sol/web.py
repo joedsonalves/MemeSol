@@ -127,6 +127,7 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
 
 def state(conn: sqlite3.Connection) -> dict:
     s = settings.load(conn)
+    all_targets = wallets.all_targets(conn)
     live, why = trade.live_allowed(s)
     open_rows = [positions.mark(conn, p) for p in positions.open_positions(conn)]
     for row in open_rows:
@@ -140,7 +141,7 @@ def state(conn: sqlite3.Connection) -> dict:
         "capital": positions.capital(conn, float(s.bankroll_usd)),
         "live": live,
         "mode_reason": why,
-        "targets": [target_view(conn, t) for t in wallets.all_targets(conn)],
+        "targets": [target_view(conn, t) for t in all_targets],
         "positions": open_rows,
         "closed": store.rows(
             conn,
@@ -148,7 +149,7 @@ def state(conn: sqlite3.Connection) -> dict:
             "ORDER BY closed_at DESC LIMIT 20"),
         "skips": mirror.recent_skips(conn, 20),
         "rules": exits.describe(s),
-        "warnings": exits.warnings(s),
+        "warnings": exits.warnings(s, all_targets),
         "settings": s.as_dict(),
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
