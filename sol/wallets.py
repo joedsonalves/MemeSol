@@ -65,6 +65,14 @@ def add(conn: sqlite3.Connection, address: str, label: str = "",
     )
 
 
+def set_mode(conn: sqlite3.Connection, address: str, mode: str) -> None:
+    """Change how closely a target is followed, without touching its history."""
+    if mode not in SHIPPED_MODES:
+        raise MemeSolError(f"{mode!r} is not a mirror mode I can run")
+    conn.execute("UPDATE targets SET mirror_mode = ? WHERE address = ?",
+                 (mode, address.strip()))
+
+
 def set_active(conn: sqlite3.Connection, address: str, active: bool) -> None:
     """Pause or resume. History is never removed by this."""
     conn.execute("UPDATE targets SET active = ? WHERE address = ?",

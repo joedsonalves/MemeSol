@@ -18,9 +18,9 @@ import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-from . import config, exits, mirror, positions, settings, store, trade, wallets
+from . import config, exits, mimic, mirror, positions, settings, sizing, store, trade, wallets
 from .errors import MemeSolError
 
 _lock = threading.Lock()
@@ -49,6 +49,59 @@ def latest_stats(conn: sqlite3.Connection, address: str) -> dict:
     return row or {}
 
 
+#: What each filter button means in SQL. Transfers are grouped because the
+#: question is always "trades or not trades" - on a wallet collecting fee-share
+#: drips every fifteen minutes, transfers bury everything else.
+FLOW_KINDS = {
+    "all": (),
+    "trades": ("buy", "sell"),
+    "buy": ("buy",),
+    "sell": ("sell",),
+    "transfer": ("transferIn", "transferOut"),
+}
+
+
+def flow(conn: sqlite3.Connection, address: str, kind: str = "all",
+         limit: int = 25, offset: int = 0) -> dict:
+    """A page of a target's activity, filtered by kind.
+
+    Paged rather than capped: the table only ever showed the newest 25 rows,
+    and a wallet receiving a fee-share drip every fifteen minutes fills those
+    25 rows with transfers before a single trade appears.
+    """
+    kinds = FLOW_KINDS.get(kind, ())
+    where, args = "address = ?", [address]
+    if kinds:
+        where += f" AND event_type IN ({', '.join('?' for _ in kinds)})"
+        args += list(kinds)
+    limit = max(1, min(int(limit), 200))
+    rows = store.rows(
+        conn,
+        f"SELECT * FROM target_activity WHERE {where} "
+        f"ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+        (*args, limit + 1, int(offset)))
+    return {
+        "rows": rows[:limit],
+        "more": len(rows) > limit,
+        "kind": kind,
+        "offset": int(offset),
+    }
+
+
+def flow_counts(conn: sqlite3.Connection, address: str) -> dict:
+    counted = {r["event_type"]: r["n"] for r in store.rows(
+        conn,
+        "SELECT event_type, COUNT(*) AS n FROM target_activity "
+        "WHERE address = ? GROUP BY event_type", (address,))}
+    return {
+        "all": sum(counted.values()),
+        "trades": counted.get("buy", 0) + counted.get("sell", 0),
+        "buy": counted.get("buy", 0),
+        "sell": counted.get("sell", 0),
+        "transfer": counted.get("transferIn", 0) + counted.get("transferOut", 0),
+    }
+
+
 def target_view(conn: sqlite3.Connection, target: dict) -> dict:
     holdings = latest_holdings(conn, target["address"])
     stats = latest_stats(conn, target["address"])
@@ -66,10 +119,9 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
             "transfer_ins": sum(h["transfer_ins"] for h in holdings),
             "transfer_outs": sum(h["transfer_outs"] for h in holdings),
         },
-        "recent": store.rows(
-            conn,
-            "SELECT * FROM target_activity WHERE address = ? "
-            "ORDER BY timestamp DESC LIMIT 25", (target["address"],)),
+        "flow": flow(conn, target["address"], "trades", 25),
+        "flow_counts": flow_counts(conn, target["address"]),
+        "modes": list(wallets.MODES),
     }
 
 
@@ -83,6 +135,7 @@ def state(conn: sqlite3.Connection) -> dict:
             if row["state"] == "trailing" and s.trailing_pct else 0.0)
         row["timestop_left_sec"] = (
             max(0, int(s.timestop_min * 60 - row["age_sec"])) if s.timestop_min else 0)
+        row["envelope"] = mimic.envelope(conn, row)
     return {
         "capital": positions.capital(conn, float(s.bankroll_usd)),
         "live": live,
@@ -98,6 +151,7 @@ def state(conn: sqlite3.Connection) -> dict:
         "settings": s.as_dict(),
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
+        "sizing": sizing.describe(conn, s),
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
         "now": store.now(),
     }
@@ -140,6 +194,8 @@ PAGE = r"""<!doctype html>
   button.sell { border-color:var(--down); color:var(--down); font-weight:600; }
   button.sell:hover { background:var(--down); color:#fff; }
   button.ghost { color:var(--dim); padding:4px 7px; font-size:11px; }
+  button.ghost.on { color:var(--accent); border-color:var(--accent);
+                    background:var(--accent-soft); }
   .pill { border-radius:999px; padding:3px 10px; font-size:11px; border:1px solid var(--line);
           letter-spacing:.04em; }
   .pill.live { background:var(--down); color:#fff; border-color:var(--down); }
@@ -402,25 +458,17 @@ function renderTargets() {
         + '</tr>').join("") + '</tbody></table></div>'
       : '<div class="empty">No holdings snapshot yet - the runner has not read this target.</div>';
 
-    const flow = t.recent.length ? '<div class="scroll"><table><thead><tr>'
-      + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fraction']
-          .map(h => '<th>' + h + '</th>').join("")
-      + '</tr></thead><tbody>' + t.recent.map(a => '<tr>'
-        + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
-        + '<td class="' + (a.event_type === 'buy' ? 'up' : a.event_type === 'sell' ? 'down' : 'dim')
-          + '">' + esc(a.event_type) + '</td>'
-        + '<td>' + esc(a.symbol || short(a.token_address)) + '</td>'
-        + '<td>' + qty(a.token_amount) + '</td>'
-        + '<td>' + usd(a.cost_usd, 0) + '</td>'
-        + '<td>' + (a.price_usd ? Number(a.price_usd).toPrecision(4) : '-') + '</td>'
-        + '<td class="dim">' + (a.fraction != null ? (a.fraction * 100).toFixed(0) + '%' : '-') + '</td>'
-        + '</tr>').join("") + '</tbody></table></div>'
-      : '<div class="empty">No activity recorded yet.</div>';
+    const flow = '<div id="flow-' + t.address + '">' + flowInner(t.address) + '</div>';
 
     return '<div class="card" style="margin-bottom:16px">'
       + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>'
       + '<span class="dim">' + esc(t.address) + '</span>'
-      + '<span class="tag">' + esc(t.mirror_mode) + '</span>'
+      + '<select onchange="setMode(&quot;' + t.address + '&quot;, this.value)" '
+        + 'style="font:inherit;font-size:11px;padding:2px 6px;border-radius:6px;'
+        + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
+        + (t.modes || []).map(m => '<option value="' + m + '"'
+            + (m === t.mirror_mode ? ' selected' : '') + '>' + m + '</option>').join("")
+        + '</select>'
       + (st.tags ? '<span class="tag">' + esc(st.tags) + '</span>' : '')
       + (t.active ? '' : '<span class="tag warn">paused</span>')
       + '<span class="grow"></span>'
@@ -432,10 +480,80 @@ function renderTargets() {
       + '<div class="cards" style="margin:12px 0">' + cards + '</div>'
       + '<div class="k dim">Tokens it holds, with quantity and counts</div>'
       + holdings
-      + '<div class="k dim" style="margin-top:12px">Recent flow</div>'
+      + '<div class="row" style="margin-top:14px">'
+        + '<span class="k dim">Recent flow</span>'
+        + '<span data-flowbtns="' + t.address + '">'
+        + flowButtons(t.address, t.flow_counts) + '</span>'
+      + '</div>'
       + flow
       + '</div>';
   }).join("") + targetForm();
+}
+
+// Flow is paged per target, because a wallet collecting a fee-share drip every
+// fifteen minutes buries its actual trades - 69 transfers against 34 trades on
+// mine. The default filter is therefore trades, not everything.
+const FLOW = {};
+
+function flowButtons(address, counts) {
+  const active = (FLOW[address] || {}).kind || "trades";
+  return [["trades", "trades"], ["buy", "buys"], ["sell", "sells"],
+          ["transfer", "transfers"], ["all", "all"]]
+    .map(([kind, label]) => '<button class="ghost' + (kind === active ? ' on' : '')
+      + '" onclick="setFlow(&quot;' + address + '&quot;,&quot;' + kind + '&quot;)">'
+      + label + ' <span class="dim">' + ((counts || {})[kind] || 0) + '</span></button>')
+    .join("");
+}
+
+function flowInner(address) {
+  const state = FLOW[address] || { rows: [], more: false };
+  if (!state.rows.length)
+    return '<div class="empty">Nothing of this kind recorded yet.</div>';
+  return '<div class="scroll"><table><thead><tr>'
+    + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fraction of its position']
+        .map(h => '<th>' + h + '</th>').join("")
+    + '</tr></thead><tbody>' + state.rows.map(a => '<tr>'
+      + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
+      + '<td class="' + (a.event_type === 'buy' ? 'up' : a.event_type === 'sell' ? 'down' : 'dim')
+        + '">' + esc(a.event_type) + '</td>'
+      + '<td>' + esc(a.symbol || short(a.token_address)) + '</td>'
+      + '<td>' + qty(a.token_amount) + '</td>'
+      + '<td>' + usd(a.cost_usd, 0) + '</td>'
+      + '<td>' + (a.price_usd ? Number(a.price_usd).toPrecision(4) : '-') + '</td>'
+      + '<td class="' + (a.fraction != null ? '' : 'dim') + '">'
+        + (a.fraction != null ? (a.fraction * 100).toFixed(0) + '%' : '-') + '</td>'
+      + '</tr>').join("") + '</tbody></table></div>'
+    + (state.more ? '<div class="row" style="margin-top:8px">'
+        + '<button class="ghost" onclick="moreFlow(&quot;' + address + '&quot;)">load older</button>'
+        + '<span class="dim">' + state.rows.length + ' shown</span></div>' : '');
+}
+
+async function loadFlow(address, kind, offset, append) {
+  const response = await fetch("/api/flow?address=" + encodeURIComponent(address)
+    + "&kind=" + kind + "&limit=25&offset=" + offset);
+  const page = await response.json();
+  const previous = FLOW[address] || { rows: [] };
+  FLOW[address] = {
+    kind,
+    rows: append ? previous.rows.concat(page.rows) : page.rows,
+    more: page.more,
+  };
+  const holder = $("flow-" + address);
+  if (holder) holder.innerHTML = flowInner(address);
+  const buttons = document.querySelector('[data-flowbtns="' + address + '"]');
+  const target = (S.targets || []).find(t => t.address === address);
+  if (buttons && target) buttons.innerHTML = flowButtons(address, target.flow_counts);
+}
+
+function setFlow(address, kind) { loadFlow(address, kind, 0, false); }
+function moreFlow(address) {
+  const state = FLOW[address];
+  loadFlow(address, state.kind, state.rows.length, true);
+}
+
+async function setMode(address, mode) {
+  try { await post("/api/targets/mode", { address, mode }); toast("Mode: " + mode); load(); }
+  catch (e) { toast(e.message); }
 }
 
 function targetForm() {
@@ -544,6 +662,10 @@ async function load() {
   try {
     const response = await fetch("/api/state");
     S = await response.json();
+    (S.targets || []).forEach(t => {
+      if (!FLOW[t.address] && t.flow)
+        FLOW[t.address] = { kind: "trades", rows: t.flow.rows, more: t.flow.more };
+    });
     renderCapital(); renderPositions(); renderRules();
     renderTargets(); renderSettings(); renderSkips(); renderClosed();
   } catch (e) { toast("Could not reach the dashboard server: " + e.message); }
@@ -584,6 +706,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             with _lock:
                 self._json(state(self.server.conn))
+        elif path == "/api/flow":
+            query = parse_qs(urlparse(self.path).query)
+            with _lock:
+                self._json(flow(
+                    self.server.conn,
+                    (query.get("address") or [""])[0],
+                    (query.get("kind") or ["all"])[0],
+                    int((query.get("limit") or ["25"])[0]),
+                    int((query.get("offset") or ["0"])[0])))
         else:
             self._json({"error": "not found"}, 404)
 
@@ -611,6 +742,9 @@ class Handler(BaseHTTPRequestHandler):
                     wallets.add(conn, payload.get("address", ""),
                                 label=payload.get("label", ""),
                                 allocation_usd=float(payload.get("allocation_usd") or 0))
+                    self._json({"ok": True})
+                elif path == "/api/targets/mode":
+                    wallets.set_mode(conn, payload["address"], payload["mode"])
                     self._json({"ok": True})
                 elif path == "/api/targets/pause":
                     wallets.set_active(conn, payload["address"], bool(payload.get("active")))
