@@ -190,3 +190,29 @@ def test_decision_is_falsy_only_when_nothing_should_happen(state):
         make_position(state=state, pnl_pct=1.0, peak_drawdown_pct=1.0),
         make_settings(stopwin_pct=100, trailing_pct=30, stoploss_pct=35))
     assert not quiet
+
+
+# --- settings that are on but cannot do anything -------------------------
+
+def test_a_trail_without_a_stopwin_is_warned_about():
+    # The trap I set for myself: the stop-win is what arms the trail, so a
+    # trail set on its own never arms and never sells - while the screen keeps
+    # saying "30% from peak" as though something were protecting the position.
+    warned = exits.warnings(make_settings(trailing_pct=30, stopwin_pct=0, stopwin_usd=0))
+    assert any("can never arm" in w for w in warned)
+
+
+def test_a_trail_with_a_stopwin_is_not_warned_about():
+    assert not any("can never arm" in w for w in
+                   exits.warnings(make_settings(trailing_pct=30, stopwin_pct=100)))
+
+
+def test_all_exits_off_is_called_out_as_mimetic_only():
+    warned = exits.warnings(make_settings(
+        stopwin_pct=0, stopwin_usd=0, trailing_pct=0, stoploss_pct=0, timestop_min=0))
+    assert any("mimetic" in w for w in warned)
+
+
+def test_ordinary_settings_produce_no_warnings():
+    assert exits.warnings(make_settings(stopwin_pct=100, trailing_pct=30,
+                                        stoploss_pct=35, timestop_min=0)) == []

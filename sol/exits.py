@@ -138,3 +138,40 @@ def describe(s: Any) -> list[dict]:
         if not row["on"]:
             row["value"] = "off"
     return rows
+
+
+def warnings(s: Any) -> list[str]:
+    """Settings that are on but cannot do anything, in plain language.
+
+    A rule that silently never runs is worse than one that is off, because the
+    screen says it is protecting me. The first of these is the trap I set for
+    myself: the trailing stop is armed *by* the stop-win, so a trail set
+    without a stop-win never arms and never sells.
+    """
+    found: list[str] = []
+
+    if s.trailing_pct and not (s.stopwin_pct or s.stopwin_usd):
+        found.append(
+            f"The trailing stop is set to {s.trailing_pct:g}% but it can never "
+            "arm: the stop-win is what arms it, and the stop-win is off. Right "
+            "now nothing will trail. Set a stop-win to switch the trail on, or "
+            "set the trailing stop to 0 so the screen stops implying it is "
+            "protecting the position."
+        )
+
+    if not any((s.stopwin_pct, s.stopwin_usd, s.stoploss_pct, s.timestop_min)):
+        found.append(
+            "Every exit rule is off, so nothing here will ever sell on its own. "
+            "That is the right setting for a purely mimetic target - selling "
+            "when it sells - but only on a target whose mirror mode is "
+            "follow_exit or proportional. On newest_buy it means the only way "
+            "out of a position is the sell button."
+        )
+
+    if s.stoploss_pct and s.timestop_min and s.timestop_min < 1:
+        found.append(
+            f"The time-stop is {s.timestop_min:g} minutes, which will close "
+            "positions before the stop-loss has a chance to matter."
+        )
+
+    return found
