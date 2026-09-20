@@ -195,6 +195,15 @@ def capital(conn: sqlite3.Connection, bankroll: float) -> dict[str, Any]:
     }
 
 
+def committed_to(conn: sqlite3.Connection, address: str) -> float:
+    """Capital currently tied up in open positions from one target."""
+    return store.row(
+        conn,
+        "SELECT COALESCE(SUM(entry_cost_usd), 0) AS total FROM positions "
+        "WHERE source_address = ? AND state IN ('open', 'trailing')",
+        (address,))["total"]
+
+
 def spent_since(conn: sqlite3.Connection, since: int) -> float:
     """What was actually spent in the window, for the daily cap.
 

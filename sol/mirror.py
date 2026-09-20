@@ -27,7 +27,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from . import gmgn, positions, store, wallets
+from . import gmgn, positions, sizing, store, wallets
 from .errors import MemeSolError
 
 
@@ -42,6 +42,7 @@ class Trigger:
     signal_at: int          # when the target traded
     ticket_usd: float       # what I will spend
     mode: str
+    sized_by: str = ""      # how that number was arrived at
 
 
 def _mark_handled(conn: sqlite3.Connection, event: dict) -> None:
@@ -149,33 +150,18 @@ def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list
                     f"{open_count} open, limit {s.max_open_positions}")
             continue
 
-        ticket = float(s.ticket_usd)
+        stake = sizing.stake_for(conn, s, target)
+        ticket = stake.usd
         if ticket <= 0:
-            _refuse(conn, event, "no_ticket", "TICKET_USD is 0")
+            _refuse(conn, event, "no_stake",
+                    f"{stake.basis} came out at zero"
+                    + (f" - {stake.limited_by}" if stake.limited_by else ""))
             continue
 
         if s.max_daily_spend_usd and spent_24h + ticket > s.max_daily_spend_usd:
             _refuse(conn, event, "daily_cap",
                     f"${spent_24h:,.0f} spent in 24h, cap ${s.max_daily_spend_usd:,.0f}")
             continue
-
-        capital = positions.capital(conn, float(s.bankroll_usd))
-        if ticket > capital["free"]:
-            _refuse(conn, event, "no_free_capital",
-                    f"${capital['free']:,.2f} free, ticket ${ticket:,.2f}")
-            continue
-
-        if target["allocation_usd"]:
-            committed = store.row(
-                conn,
-                "SELECT COALESCE(SUM(entry_cost_usd), 0) AS total FROM positions "
-                "WHERE source_address = ? AND state IN ('open', 'trailing')",
-                (event["address"],))["total"]
-            if committed + ticket > target["allocation_usd"]:
-                _refuse(conn, event, "target_allocation",
-                        f"${committed:,.0f} committed to this target, "
-                        f"allocation ${target['allocation_usd']:,.0f}")
-                continue
 
         if check_safety:
             passed, why = safety_verdict(event["token_address"], s)
@@ -193,6 +179,7 @@ def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list
             signal_at=event["timestamp"],
             ticket_usd=ticket,
             mode=mode,
+            sized_by=stake.basis + (f" ({stake.limited_by})" if stake.limited_by else ""),
         ))
         # Counted as committed the moment it becomes a trigger, so a burst in
         # one cycle cannot spend the same free capital twice.

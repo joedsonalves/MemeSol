@@ -37,9 +37,23 @@ FIELDS: tuple[Field, ...] = (
     # --- capital ---------------------------------------------------------
     Field("BANKROLL_USD", "Capital", "float", 1000.0, "Bankroll",
           "The whole account. Every size is measured against this.", "$"),
-    Field("TICKET_USD", "Capital", "float", 50.0, "Ticket",
-          "What one copied buy spends. At a $1,000 bankroll, fewer and bigger "
-          "tickets beat many small ones - friction does not scale down.", "$"),
+    Field("STAKE_MODE", "Capital", "text", "fixed", "Stake mode",
+          "fixed = the same dollar ticket every time. percent = a share of the "
+          "bankroll, which compounds as the account grows."),
+    Field("TICKET_USD", "Capital", "float", 50.0, "Ticket (fixed mode)",
+          "What one copied buy spends when the stake mode is fixed. At a "
+          "$1,000 bankroll, fewer and bigger tickets beat many small ones - "
+          "friction does not scale down.", "$"),
+    Field("STAKE_PCT", "Capital", "float", 5.0, "Stake (percent mode)",
+          "Share of the bankroll one copied buy spends. This is the setting "
+          "that compounds.", "%"),
+    Field("STAKE_MAX_USD", "Capital", "float", 0.0, "Stake ceiling",
+          "No single stake may exceed this, however large the bankroll grows. "
+          "0 = no ceiling.", "$"),
+    Field("COMPOUND", "Capital", "bool", True, "Compound",
+          "Measure the percentage against the bankroll plus everything realized "
+          "since, so wins raise the stake and losses lower it. Off = always "
+          "measure against the starting figure."),
     Field("MAX_OPEN_POSITIONS", "Capital", "int", 6, "Max open positions",
           "How many positions may be open at once. 0 = no limit."),
     Field("MAX_DAILY_SPEND_USD", "Capital", "float", 300.0, "Daily spend cap",
