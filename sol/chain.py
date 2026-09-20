@@ -1,0 +1,275 @@
+"""Watching the chain directly, because the chain is free to watch.
+
+GMGN is the right tool for judgement - P&L, tags, holder structure, safety -
+and the wrong tool for surveillance. Polling it per wallet costs 180 calls an
+hour *each*, so a tenth target pushed the activity read out to four minutes
+while the signal-age gate was two: the bot would have polled politely forever
+and never copied a trade.
+
+A Solana RPC has none of that problem. `getSignaturesForAddress` is one free
+call per wallet, and it answers the only question that is urgent: **did this
+wallet just do something?**
+
+Three things fall out of reading the chain instead of a vendor:
+
+1. **The fraction is exact.** A transaction carries the token balance before
+   and after, so "it sold 25% of what it held" is arithmetic on two numbers in
+   the same response - not a walk backwards through history hoping the
+   reconstruction lines up. This is the number proportional mirroring is built
+   on, and on-chain it is a fact.
+2. **Airdrops disappear by themselves.** `getSignaturesForAddress(wallet)`
+   returns transactions the *wallet* is an account in - the ones it signed.
+   Tokens arriving at its associated token accounts do not show up, so the
+   fee-share drip that buried the activity table never even arrives.
+3. **It is not GMGN's rate limit.** A separate budget entirely, on an endpoint
+   that answered ten rapid calls in a row at ~570ms each without complaint.
+
+What the chain cannot give is USD. A swap is SOL in and tokens out; turning
+that into "it spent $340" needs one price, cached, and that is the only GMGN
+call this path makes.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from . import store
+from .errors import BadResponse, MemeSolError
+
+#: Solana's public endpoint. It needs no key and held up fine under test, but
+#: it is shared and throttled - anyone running this seriously points
+#: `MEMESOL_RPC` at their own Helius/QuickNode/Triton endpoint instead.
+DEFAULT_RPC = "https://api.mainnet-beta.solana.com"
+
+WSOL = "So11111111111111111111111111111111111111112"
+LAMPORTS = 1_000_000_000
+
+#: Below this, a token balance change is dust or a rounding artefact.
+DUST = 1e-9
+
+#: A swap moves SOL. Below this, whatever happened was not a trade I can copy:
+#: a reward claim, a staking receipt, a token the wallet signed for but did not
+#: pay for. The first live sweep returned four of these - balance changes of
+#: 0.5 and 0.21 tokens against no SOL at all - and calling them buys would have
+#: had me copying somebody else's airdrop with a real ticket.
+MIN_TRADE_SOL = 0.005
+
+
+@dataclass(frozen=True)
+class Trade:
+    """One thing a wallet did, read off the chain."""
+    signature: str
+    wallet: str
+    side: str                 # buy / sell
+    mint: str
+    amount: float             # tokens moved
+    balance_before: float
+    balance_after: float
+    fraction: float | None    # of what it held, when that is knowable
+    sol_delta: float          # negative on a buy, positive on a sell
+    timestamp: int
+
+    @property
+    def sol_spent(self) -> float:
+        return abs(self.sol_delta)
+
+
+def _rpc(url: str, method: str, params: list, timeout: int = 25) -> Any:
+    body = json.dumps({"jsonrpc": "2.0", "id": 1,
+                       "method": method, "params": params}).encode()
+    request = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise MemeSolError(f"RPC {method}: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise MemeSolError(f"RPC {method}: {type(exc).__name__}: {exc}") from exc
+    if isinstance(payload, dict) and payload.get("error"):
+        raise BadResponse(f"RPC {method}: {payload['error']}")
+    return payload.get("result")
+
+
+def signatures(url: str, wallet: str, limit: int = 20,
+               until: str = "") -> list[dict]:
+    """The wallet's recent transactions, newest first.
+
+    `until` is the last signature already seen, so a quiet wallet costs one
+    call that returns an empty list rather than a page to re-read.
+    """
+    options: dict[str, Any] = {"limit": max(1, min(int(limit), 100))}
+    if until:
+        options["until"] = until
+    return _rpc(url, "getSignaturesForAddress", [wallet, options]) or []
+
+
+def transaction(url: str, signature: str) -> dict | None:
+    return _rpc(url, "getTransaction", [signature, {
+        "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
+
+
+def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade | None:
+    """Turn a transaction into a trade, or None if it was not one.
+
+    The token balance the wallet held before and after is in the transaction
+    metadata, so the fraction is exact rather than inferred. A transaction that
+    moved no token, or moved several, is skipped: a multi-token swap is not a
+    position change I know how to mirror, and guessing which leg mattered is
+    how a mirror sells the wrong thing.
+    """
+    meta = (tx or {}).get("meta") or {}
+    if meta.get("err"):
+        return None            # a failed transaction changed nothing
+
+    message = (tx.get("transaction") or {}).get("message") or {}
+    keys = [k.get("pubkey") if isinstance(k, dict) else k
+            for k in message.get("accountKeys") or []]
+    if wallet not in keys:
+        return None
+    index = keys.index(wallet)
+
+    pre_sol = (meta.get("preBalances") or [0] * (index + 1))[index]
+    post_sol = (meta.get("postBalances") or [0] * (index + 1))[index]
+    sol_delta = (post_sol - pre_sol) / LAMPORTS
+
+    def balances(rows: list) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for row in rows or []:
+            if row.get("owner") != wallet:
+                continue
+            mint = row.get("mint")
+            amount = (row.get("uiTokenAmount") or {}).get("uiAmount")
+            if mint and mint != WSOL:
+                out[mint] = float(amount or 0)
+        return out
+
+    before = balances(meta.get("preTokenBalances"))
+    after = balances(meta.get("postTokenBalances"))
+
+    moved = []
+    for mint in set(before) | set(after):
+        delta = after.get(mint, 0.0) - before.get(mint, 0.0)
+        if abs(delta) > DUST:
+            moved.append((mint, delta))
+    if len(moved) != 1:
+        return None            # nothing moved, or too much did
+
+    mint, delta = moved[0]
+
+    # A trade moves SOL. Without that this is a claim, a receipt or a transfer
+    # the wallet happened to sign, and none of those are positions to mirror.
+    if abs(sol_delta) < min_sol:
+        return None
+
+    held_before = before.get(mint, 0.0)
+    held_after = after.get(mint, 0.0)
+    fraction = None
+    if delta < 0 and held_before > 0:
+        fraction = min(1.0, abs(delta) / held_before)
+    elif delta > 0 and held_before > 0:
+        fraction = abs(delta) / held_before
+
+    return Trade(
+        signature=tx.get("transaction", {}).get("signatures", [""])[0]
+                  or tx.get("signature", ""),
+        wallet=wallet,
+        side="buy" if delta > 0 else "sell",
+        mint=mint,
+        amount=abs(delta),
+        balance_before=held_before,
+        balance_after=held_after,
+        fraction=round(fraction, 8) if fraction is not None else None,
+        sol_delta=round(sol_delta, 9),
+        timestamp=int(tx.get("blockTime") or 0),
+    )
+
+
+def new_trades(url: str, wallet: str, since: str = "",
+               max_transactions: int = 10,
+               min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str]:
+    """Everything the wallet has done since `since`, and the newest signature.
+
+    Bounded by `max_transactions` because a wallet that has been busy for an
+    hour should not produce a hundred calls in one cycle - the newest ones are
+    the only ones still worth copying anyway, and the cursor moves regardless
+    so the backlog is never re-read.
+    """
+    rows = signatures(url, wallet, limit=max(max_transactions, 20), until=since)
+    if not rows:
+        return [], since
+    newest = rows[0].get("signature") or since
+
+    trades: list[Trade] = []
+    for row in rows[:max_transactions]:
+        if row.get("err"):
+            continue
+        signature = row.get("signature")
+        if not signature:
+            continue
+        try:
+            tx = transaction(url, signature)
+        except MemeSolError:
+            continue           # one unreadable transaction is not a cycle
+        if not tx:
+            continue
+        trade = parse_trade(tx, wallet, min_sol=min_sol)
+        if trade:
+            trades.append(trade)
+    trades.sort(key=lambda t: t.timestamp)
+    return trades, newest
+
+
+def cursor(conn: sqlite3.Connection, wallet: str) -> str:
+    row = store.row(conn, "SELECT last_signature FROM targets WHERE address = ?",
+                    (wallet,))
+    return (row or {}).get("last_signature") or ""
+
+
+def set_cursor(conn: sqlite3.Connection, wallet: str, signature: str) -> None:
+    conn.execute("UPDATE targets SET last_signature = ? WHERE address = ?",
+                 (signature, wallet))
+
+
+def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
+           symbol: str = "") -> bool:
+    """Write a chain-read trade in the same shape the GMGN reader uses.
+
+    Deliberately the same table and the same column names: the mirror should
+    not know or care which eye saw the trade. The difference is that
+    `fraction` arrives exact instead of reconstructed.
+    """
+    cost_usd = trade.sol_spent * sol_price if sol_price else 0.0
+    price_usd = (cost_usd / trade.amount) if trade.amount else 0.0
+    cursor_ = conn.execute(
+        "INSERT OR IGNORE INTO target_activity "
+        "(tx_hash, address, event_type, token_address, symbol, token_amount, "
+        " cost_usd, buy_cost_usd, price_usd, gas_usd, launchpad, "
+        " balance_before, balance_after, fraction, timestamp, seen_at, handled) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 'chain', ?, ?, ?, ?, ?, 0)",
+        (trade.signature, trade.wallet, trade.side, trade.mint, symbol,
+         trade.amount, round(cost_usd, 6), round(price_usd, 12),
+         trade.balance_before, trade.balance_after, trade.fraction,
+         trade.timestamp, store.now()))
+    return bool(cursor_.rowcount)
+
+
+def watch(conn: sqlite3.Connection, url: str, wallet: str,
+          sol_price: float, max_transactions: int = 10,
+          min_sol: float = MIN_TRADE_SOL) -> dict:
+    """One wallet, one pass. Returns what it saw."""
+    trades, newest = new_trades(url, wallet, since=cursor(conn, wallet),
+                                max_transactions=max_transactions,
+                                min_sol=min_sol)
+    written = sum(record(conn, t, sol_price) for t in trades)
+    if newest:
+        set_cursor(conn, wallet, newest)
+    lag = (int(time.time()) - trades[-1].timestamp) if trades else None
+    return {"wallet": wallet, "seen": len(trades), "new": written,
+            "newest_lag_sec": lag}

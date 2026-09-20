@@ -24,8 +24,8 @@ import sys
 import time
 from typing import Any
 
-from . import (budget, config, exits, find, gmgn, mimic, mirror, positions,
-               settings, store, trade, wallets)
+from . import (budget, chain, config, exits, find, gmgn, mimic, mirror,
+               positions, settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
 #: When each kind of read last happened, per target, in-process. Kept out of
@@ -129,6 +129,34 @@ def _due(address: str, kind: str, every: float, now: float, force: bool) -> bool
     return force or (now - _last.get((address, kind), 0.0) >= every)
 
 
+def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """Read what the targets did straight off the chain.
+
+    This replaces the per-wallet GMGN activity poll, which is what made a
+    second target expensive and a tenth one impossible. One free RPC call per
+    wallet, and the only GMGN call involved is a SOL price cached for minutes.
+    """
+    url = s.rpc_url or chain.DEFAULT_RPC
+    try:
+        price = gmgn.sol_price(int(s.sol_price_ttl_sec or 300))
+    except MemeSolError:
+        price = 0.0          # record the trade; the USD gate will see 0 and skip
+
+    seen: list[str] = []
+    for target in wallets.active_targets(conn):
+        try:
+            result = chain.watch(conn, url, target["address"], sol_price=price,
+                                 min_sol=float(s.min_trade_sol or 0))
+        except MemeSolError as exc:
+            log(f"  ! chain read failed for {target['address'][:6]}: {exc}")
+            continue
+        if result["new"]:
+            seen.append(f"{target['label'] or target['address'][:6]}: "
+                        f"{result['new']} trade(s), newest "
+                        f"{result['newest_lag_sec']}s old")
+    return seen
+
+
 def pace(s: Any, targets: int) -> dict:
     """Intervals that fit the hourly ceiling, given how many targets there are.
 
@@ -155,9 +183,11 @@ def pace(s: Any, targets: int) -> dict:
     allowance = ceiling * 0.66
     # Per hour, at the configured intervals: activity and holdings cost one
     # call per target each; stats is now a single batched call for all of them.
-    per_hour = (targets * 3600 / base["activity"]
-                + targets * 3600 / base["holdings"]
-                + 3600 / base["stats"])
+    per_hour = (targets * 3600 / base["holdings"] + 3600 / base["stats"])
+    if not s.watch_chain:
+        # Only when GMGN is the one watching - the chain is free and is not
+        # counted against this ceiling at all.
+        per_hour += targets * 3600 / base["activity"]
     if per_hour <= allowance:
         return {**base, "fitted": False, "budgeted": per_hour}
 
@@ -208,7 +238,8 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
     for target in active:
         address = target["address"]
         want = {
-            "do_activity": _due(address, "activity", every["activity"], now, force),
+            "do_activity": (not s.watch_chain) and _due(
+                address, "activity", every["activity"], now, force),
             "do_holdings": _due(address, "holdings", every["holdings"], now, force),
             "do_stats": False,
         }
@@ -240,6 +271,9 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
     error = ""
     try:
         price_positions(conn)
+        if s.watch_chain:
+            for line in watch_chain(conn, s):
+                log(f"  chain {line}")
         for line in run_exits(conn, s):
             log(f"  exit  {line}")
         for line in run_triggers(conn, s):
