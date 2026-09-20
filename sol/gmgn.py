@@ -58,7 +58,16 @@ def _resolve(name: str) -> str:
 
 
 def cooldown_remaining() -> int:
-    return max(0, int(_cooldown_until - time.time()))
+    """Seconds left before it is safe to call - across every process.
+
+    The in-memory value alone was not enough. GMGN bans an **IP**, and the
+    runner, the dashboard and anything I run by hand all share one. A process
+    that correctly backed off could not tell the others, so they kept calling
+    and extended the ban - which is why one day's log showed 36 bans that were
+    really seven episodes.
+    """
+    local = max(0, int(_cooldown_until - time.time()))
+    return max(local, store.shared_cooldown())
 
 
 #: The CLI's own failure line, e.g. `failed: HTTP 429 code=429
@@ -79,6 +88,7 @@ def _note_rate_limit(payload: str) -> RateLimited:
         _cooldown_until = float(reset_at)
     else:
         _cooldown_until = time.time() + 60
+    store.note_cooldown(_cooldown_until, "gmgn")
     return RateLimited(payload.strip()[:300] or "rate limited", reset_at)
 
 
