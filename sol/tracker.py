@@ -162,6 +162,46 @@ def snapshot_stats(conn: sqlite3.Connection, address: str,
     return written
 
 
+def snapshot_stats_many(conn: sqlite3.Connection, addresses: list[str],
+                        period: str = "7d") -> int:
+    """Profitability for every target, in one call instead of one each.
+
+    With ten targets the per-wallet version was ten calls every time; this is
+    one. Nothing else about the rows changes - they are written exactly as the
+    single-wallet path writes them, so history stays comparable.
+    """
+    if not addresses:
+        return 0
+    found = gmgn.stats_many(addresses, period=period)
+    at = store.now()
+    written = 0
+    for address in addresses:
+        data = found.get(address)
+        if not data:
+            continue          # a wallet GMGN had nothing for is not a zero
+        pnl_stat = data.get("pnl_stat") or {}
+        common = data.get("common") or {}
+        store.insert(conn, "target_stats", {
+            "address": address,
+            "period": period,
+            "realized_profit": _num(data.get("realized_profit")),
+            "unrealized_profit": _num(data.get("unrealized_profit")),
+            "total_cost": _num(data.get("total_cost")),
+            "pnl": _num(data.get("realized_profit_pnl") or data.get("pnl")),
+            "winrate": _num(pnl_stat.get("winrate") or data.get("winrate")),
+            "buys": _int(data.get("buy")),
+            "sells": _int(data.get("sell")),
+            "token_num": _int(pnl_stat.get("token_num")),
+            "avg_hold_sec": _num(pnl_stat.get("avg_holding_period")),
+            "native_balance": _num(data.get("native_balance")),
+            "tags": ",".join(str(t) for t in (common.get("tags") or [])),
+            "raw": json.dumps(data)[:20000],
+            "snapshot_at": at,
+        })
+        written += 1
+    return written
+
+
 def _current_balances(conn: sqlite3.Connection, address: str) -> dict[str, float]:
     """The newest known balance per token, from the latest holdings snapshot."""
     latest = store.row(

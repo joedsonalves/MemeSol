@@ -174,6 +174,11 @@ FIELDS: tuple[Field, ...] = (
     Field("GMGN_PLAN", "Execution", "text", "free", "GMGN plan",
           "free / plus / pro. Sets the local rate budget, which refuses a call "
           "before GMGN does - their refusal is a five-minute ban."),
+    Field("AUTO_PACE", "Execution", "bool", True, "Fit the hourly ceiling",
+          "Stretch the polling intervals automatically so that however many "
+          "targets are being followed, the calls stay inside the hourly "
+          "ceiling. Off = use the intervals below exactly as written, and "
+          "accept the bans if there are too many targets for them."),
     Field("POLL_SEC", "Execution", "int", 20, "Activity poll interval",
           "How often a target's transactions are re-read. This is the one that "
           "decides how late I am to a trade.", "s"),
