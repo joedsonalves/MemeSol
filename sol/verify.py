@@ -31,10 +31,11 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import time
 from typing import Any
 
 from . import config, gmgn, store, tracker
-from .errors import MemeSolError
+from .errors import MemeSolError, RateLimited
 
 #: How long Claude gets. A verification that hangs must not hold a thread
 #: forever, and a slow answer is still worth having.
@@ -106,15 +107,31 @@ def _activity_signals(conn: sqlite3.Connection, address: str) -> dict:
     }
 
 
-def _created_tokens(address: str) -> dict:
+def _created_tokens(address: str, patience_sec: int = 120) -> dict:
     """Has this wallet launched tokens itself?
 
     The single most important question here. A wallet that trades profitably in
     coins it created is not a trader with an edge - it is the house, and
     copying it means buying what it is selling.
+
+    This one call is worth waiting for. Everywhere else a rate limit means
+    "skip it and move on", because the next cycle is seconds away. Here there
+    is no next cycle: an audit runs when I ask for it, and losing *this* field
+    means the verdict is decided without the check that would have decided it.
+    An audit already returned a `fail` partly because this came back 429, which
+    is the right call on the evidence and the wrong reason to have made it.
     """
     try:
         payload = gmgn.created_tokens(address)
+    except RateLimited:
+        wait = min(gmgn.cooldown_remaining() + 2, patience_sec)
+        if wait <= 0:
+            return {"available": False, "error": "rate limited"}
+        time.sleep(wait)
+        try:
+            payload = gmgn.created_tokens(address)
+        except MemeSolError as exc:
+            return {"available": False, "error": f"still rate limited: {exc}"[:200]}
     except MemeSolError as exc:
         return {"available": False, "error": str(exc)[:200]}
     tokens = payload.get("tokens") or []
@@ -205,6 +222,9 @@ Weigh the evidence below. Pay particular attention to:
 - **`read_error`.** If that field is set, the data fetch itself failed and the
   evidence is incomplete through no fault of the wallet. Say so, and return
   "caution" - absence of data is not evidence of anything.
+- **`created_tokens.available: false`** means that specific check could not be
+  run. Treat it as unknown rather than as clean, and let it cap the verdict at
+  "caution" on its own - it is the check most likely to change the answer.
 
 Be sceptical but fair, and say what would change your mind. If the evidence is
 thin, say so and return "caution" rather than guessing - the person will read a
