@@ -109,6 +109,22 @@ FIELDS: tuple[Field, ...] = (
           "The window the finder judges a candidate on. 7d rewards wallets hot "
           "right now; 30d rewards ones that have kept it up.",
           choices=("1d", "7d", "30d", "all")),
+    Field("FIND_TRENDING_TOKENS", "Find", "int", 30, "Trending tokens to mine",
+          "The deepest source of candidates: for each trending token, the "
+          "wallets that made the most money on it. Costs one call per token, "
+          "so this is the setting that decides how long a sweep takes. "
+          "0 = skip this source and use the trade streams only."),
+    Field("FIND_BACKGROUND", "Find", "bool", True, "Mine in the background",
+          "Keep working the queue a little each cycle instead of only when I "
+          "press the button. This is how the candidate list fills up: slowly, "
+          "without ever bursting into a rate limit."),
+    Field("FIND_CALLS_PER_CYCLE", "Find", "int", 2, "Find calls per cycle",
+          "How much of the rate budget the finder may spend per cycle. Low on "
+          "purpose - copying a trade is always more urgent than finding a new "
+          "wallet to copy."),
+    Field("FIND_TRADERS_PER_TOKEN", "Find", "int", 50, "Traders per token",
+          "How deep to read each token's profit ranking. Free, in call terms - "
+          "one call returns up to 100 either way."),
     Field("FIND_MIN_REALIZED_USD", "Find", "float", 5000.0, "Min realised profit",
           "Money actually taken off the table in the period, not paper gains. "
           "0 = no floor.", "$"),

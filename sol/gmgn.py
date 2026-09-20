@@ -246,6 +246,33 @@ def tracked_trades(stream: str = "smartmoney", limit: int = 200) -> list[dict]:
     return payload
 
 
+def trending(interval: str = "24h", limit: int = 50) -> list[dict]:
+    """The tokens moving right now."""
+    payload = run("market", "trending", "--chain", config.CHAIN,
+                  "--interval", interval, "--limit", str(int(limit)))
+    if isinstance(payload, dict):
+        payload = payload.get("rank") or payload.get("list") or payload.get("data") or []
+    if not isinstance(payload, list):
+        raise BadResponse("market trending: expected a list")
+    return payload
+
+
+def token_traders(token: str, limit: int = 50, order_by: str = "profit") -> list[dict]:
+    """The wallets that made the most money on one token.
+
+    Ordered by profit rather than by position size: I am looking for whoever
+    traded it well, not whoever holds the most of it.
+    """
+    payload = run("token", "traders", "--chain", config.CHAIN, "--address", token,
+                  "--limit", str(int(limit)), "--order-by", order_by,
+                  "--direction", "desc")
+    if isinstance(payload, dict):
+        payload = payload.get("list") or payload.get("data") or []
+    if not isinstance(payload, list):
+        raise BadResponse("token traders: expected a list")
+    return payload
+
+
 def wallet_profits(wallets_: list[str], period: str = "7d") -> list[dict]:
     """Batch P&L for up to 100 wallets in one call.
 
