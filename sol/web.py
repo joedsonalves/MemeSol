@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import (budget, config, exits, gmgn, mimic, mirror, positions,
+from . import (budget, config, exits, find, gmgn, mimic, mirror, positions,
                settings, sizing, store, trade, verify, wallets)
 from .errors import MemeSolError
 
@@ -157,6 +157,13 @@ def state(conn: sqlite3.Connection) -> dict:
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
         "sizing": sizing.describe(conn, s),
+        "find": {
+            "shortlist": [{**c, "verification": verify.latest(conn, c["address"])}
+                          for c in find.shortlist(conn)],
+            "rejected": find.rejected(conn),
+            "counts": find.counts(conn),
+            "running": _sweeping,
+        },
         "api": {**store.call_usage(conn), "plan": s.gmgn_plan,
                 "budget_headroom": budget.headroom(),
                 "cooldown": gmgn.cooldown_remaining()},
@@ -202,6 +209,10 @@ PAGE = r"""<!doctype html>
   button.sell { border-color:var(--down); color:var(--down); font-weight:600; }
   button.sell:hover { background:var(--down); color:#fff; }
   button.ghost { color:var(--dim); padding:4px 7px; font-size:11px; }
+  a.btn { display:inline-block; text-decoration:none; border:1px solid var(--line);
+          border-radius:7px; padding:4px 8px; font-size:11px; color:var(--dim); }
+  a.btn:hover { border-color:var(--accent); color:var(--accent); }
+  button[disabled] { opacity:.55; cursor:default; }
   button.ghost.on { color:var(--accent); border-color:var(--accent);
                     background:var(--accent-soft); }
   .pill { border-radius:999px; padding:3px 10px; font-size:11px; border:1px solid var(--line);
@@ -324,6 +335,9 @@ PAGE = r"""<!doctype html>
 
   <h2>Settings</h2>
   <div id="settings"></div>
+
+  <h2>Find <span id="find-count" class="dim"></span></h2>
+  <div id="find"></div>
 
   <h2>Refused trades</h2>
   <div id="skips"></div>
@@ -807,6 +821,108 @@ async function saveSettings() {
   } catch (e) { toast(e.message); }
 }
 
+function renderFind() {
+  const f = S.find || {}, c = f.counts || {};
+  $("find-count").textContent = c.total
+    ? '\u00b7 ' + c.shortlisted + ' shortlisted of ' + c.total + ' seen'
+    : '';
+
+  const tip = "Where a target comes from when I stop pasting addresses. It reads "
+    + "GMGN's Smart Money and KOL trade streams, collects the wallets behind "
+    + "those trades, then prices them all in one batched call and applies the "
+    + "Find gates. Surviving wallets appear here. Nothing is ever added "
+    + "automatically \u2014 verify it, open it on GMGN and look at it yourself, "
+    + "then add it if you want it.";
+
+  const head = '<div class="card" style="margin-bottom:12px"><div class="row">'
+    + '<button onclick="sweep()"' + (f.running ? ' disabled' : '') + '>'
+      + (f.running ? 'searching\u2026' : 'find wallets') + '</button>'
+    + info(tip)
+    + (f.running ? '<span class="dim"><span class="spin"></span>reading the '
+        + 'smart-money and KOL streams</span>' : '')
+    + '<span class="grow"></span>'
+    + '<span class="dim">' + (c.shortlisted || 0) + ' shortlisted \u00b7 '
+      + (c.added || 0) + ' adopted \u00b7 ' + (c.rejected || 0) + ' rejected \u00b7 '
+      + (c.new || 0) + ' unscreened</span>'
+    + '</div></div>';
+
+  const list = (f.shortlist || []).length
+    ? '<div class="scroll"><table><thead><tr>'
+      + ['Wallet', 'Tags', 'Realised', 'ROI', 'Buys / sells', 'Seen', '']
+          .map(h => '<th>' + h + '</th>').join("")
+      + '</tr></thead><tbody>' + f.shortlist.map(w => {
+        const v = w.verification;
+        const running = v && v.status === "running";
+        return '<tr>'
+          + '<td><b>' + short(w.address) + '</b>' + sealFor(v)
+            + (w.status === 'added' ? '<span class="tag">tracked</span>' : '')
+            + '<div class="dim">' + esc(w.name || w.source) + '</div></td>'
+          + '<td class="dim">' + esc((w.tags || '').split(',').slice(0, 3).join(' \u00b7 ')) + '</td>'
+          + '<td class="' + sign(w.realized_profit) + '">' + usd(w.realized_profit, 0)
+            + ' <span class="dim">' + esc(w.period) + '</span></td>'
+          + '<td class="' + sign(w.roi) + '">' + (w.roi * 100).toFixed(0) + '%</td>'
+          + '<td class="dim">' + w.buys + ' / ' + w.sells + '</td>'
+          + '<td class="dim">' + w.trades_seen + 'x</td>'
+          + '<td class="row" style="justify-content:flex-end">'
+            + (running
+                ? '<span class="dim"><span class="spin"></span>auditing\u2026</span>'
+                : '<button class="ghost" onclick="verifyWallet(&quot;' + w.address
+                  + '&quot;)">' + (v && v.status === 'done' ? 're-verify' : 'verify')
+                  + '</button>')
+            + '<a class="ghost btn" href="' + esc(w.gmgn_url) + '" target="_blank" '
+              + 'rel="noopener noreferrer">GMGN \u2197</a>'
+            + (w.status === 'added' ? ''
+                : '<button onclick="adopt(&quot;' + w.address + '&quot;)">add as target</button>')
+            + '<button class="ghost" onclick="dismissWallet(&quot;' + w.address
+              + '&quot;)">dismiss</button>'
+          + '</td></tr>';
+      }).join("") + '</tbody></table></div>'
+    : '<div class="empty">No shortlist yet. Press <b>find wallets</b> - it reads '
+      + 'the smart-money and KOL streams and screens whatever it finds.</div>';
+
+  const cut = (f.rejected || []).length
+    ? '<div class="k dim" style="margin:14px 0 8px">Rejected, and why'
+      + info("What the Find gates cost me. If good wallets keep appearing here, "
+             + "the gates are wrong, not the wallets - and this is the only place "
+             + "that would ever tell me.") + '</div>'
+      + '<div class="scroll"><table><thead><tr>'
+      + ['Wallet', 'Realised', 'ROI', 'Why not'].map(h => '<th>' + h + '</th>').join("")
+      + '</tr></thead><tbody>' + f.rejected.map(w => '<tr>'
+        + '<td>' + short(w.address) + '</td>'
+        + '<td class="dim">' + usd(w.realized_profit, 0) + '</td>'
+        + '<td class="dim">' + (w.roi * 100).toFixed(0) + '%</td>'
+        + '<td class="warn">' + esc(w.reject_reason) + '</td>'
+        + '</tr>').join("") + '</tbody></table></div>'
+    : '';
+
+  $("find").innerHTML = head + list + cut;
+}
+
+async function sweep() {
+  try {
+    await post("/api/find/sweep", {});
+    toast("Reading the smart-money and KOL streams\u2026");
+    load();
+    setTimeout(load, 12000);
+  } catch (e) { toast(e.message); }
+}
+
+async function adopt(address) {
+  const label = prompt("Label for this target (what I will recognise it by):",
+                       "Found " + address.slice(0, 4));
+  if (label === null) return;
+  try {
+    await post("/api/find/adopt", { address, label });
+    toast("Added as a target");
+    load();
+  } catch (e) { toast(e.message); }
+}
+
+async function dismissWallet(address) {
+  try { await post("/api/find/dismiss", { address }); load(); }
+  catch (e) { toast(e.message); }
+}
+
 function renderSkips() {
   $("skips").innerHTML = S.skips.length
     ? '<div class="scroll"><table><thead><tr>'
@@ -848,7 +964,8 @@ async function load() {
     });
     renderWarnings(); renderCapital(); renderSizing(); renderApi();
     renderPositions(); renderRules();
-    renderTargets(); renderSettings(); renderSkips(); renderClosed();
+    renderTargets(); renderFind(); renderSettings();
+    renderSkips(); renderClosed();
   } catch (e) { toast("Could not reach the dashboard server: " + e.message); }
 }
 
@@ -924,9 +1041,27 @@ class Handler(BaseHTTPRequestHandler):
                                 label=payload.get("label", ""),
                                 allocation_usd=float(payload.get("allocation_usd") or 0))
                     self._json({"ok": True})
+                elif path == "/api/find/sweep":
+                    if _sweeping:
+                        self._json({"ok": True, "already": True})
+                    else:
+                        threading.Thread(target=run_sweep, daemon=True).start()
+                        self._json({"ok": True, "started": True})
+                elif path == "/api/find/adopt":
+                    find.adopt(conn, payload["address"],
+                               label=payload.get("label", ""),
+                               allocation_usd=float(payload.get("allocation_usd") or 0),
+                               mirror_mode=payload.get("mirror_mode") or "newest_buy")
+                    self._json({"ok": True})
+                elif path == "/api/find/dismiss":
+                    find.dismiss(conn, payload["address"])
+                    self._json({"ok": True})
                 elif path == "/api/verify":
                     address = str(payload.get("address") or "")
-                    if not wallets.get(conn, address):
+                    known = wallets.get(conn, address) or store.row(
+                        conn, "SELECT address FROM candidates WHERE address = ?",
+                        (address,))
+                    if not known:
                         self._json({"error": "not a tracked wallet"}, 400)
                     else:
                         current = verify.latest(conn, address)
@@ -951,6 +1086,25 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(exc)}, 400)
         except (KeyError, ValueError, TypeError) as exc:
             self._json({"error": f"bad request: {exc}"}, 400)
+
+
+#: One sweep at a time. Two harvests running together would spend the rate
+#: budget twice over for the same wallets.
+_sweeping = False
+
+
+def run_sweep() -> None:
+    """Harvest and screen on a background thread, with its own connection."""
+    global _sweeping
+    _sweeping = True
+    conn = store.connect()
+    try:
+        find.sweep(conn, settings.load(conn))
+    except Exception:
+        pass            # the counts on screen already say what landed
+    finally:
+        conn.close()
+        _sweeping = False
 
 
 def run_verification(address: str) -> None:
