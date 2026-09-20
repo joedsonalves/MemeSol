@@ -62,7 +62,8 @@ recorded with the numbers that produced it.
 | T3 | Seed target: `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN`. |
 | T4 | Each target can be **paused** without being deleted — its history stays, it just stops triggering buys. |
 | T5 | Each target carries its own **allocation** (how much of the bankroll its signals may spend) and its own **mirror mode**. |
-| T6 | Future: a discovery job proposes candidate wallets ranked by realized P&L and win rate; I approve or reject. Out of scope for v1, but nothing in the schema may make it hard. |
+| T6 | ✅ The **Find** tab proposes candidates: it harvests the wallets behind GMGN's Smart Money and KOL trade streams, prices them in one batched call, applies the Find gates, and shortlists the survivors. Every rejection is kept with its reason. **Adding one is always a click I make** — after verifying it and opening it on GMGN myself. |
+| T7 | Any wallet, target or candidate, can be **audited**: on-chain evidence gathered deterministically, then judged by Claude through the CLI session on this machine. A pass earns a seal; it is a heuristic read, never proof. |
 
 ### 5.2 What the dashboard must show
 
@@ -247,7 +248,7 @@ closely enough that its edge survives the trip to my wallet.
 | **2 — Paper** | Trigger detection, sizing, exit engine, simulated fills |
 | **3 — Live** | Real swaps, the sell button, native stop orders |
 | **4 — Closer mirroring** | ✅ `follow_exit` and `proportional`, with the operation envelope |
-| **5 — Discovery** | Propose profitable wallets instead of me pasting addresses |
+| **5 — Discovery** | ✅ The Find tab proposes wallets instead of me pasting addresses |
 
 ## 9. Open questions
 
