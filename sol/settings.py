@@ -118,10 +118,15 @@ FIELDS: tuple[Field, ...] = (
           "Keep working the queue a little each cycle instead of only when I "
           "press the button. This is how the candidate list fills up: slowly, "
           "without ever bursting into a rate limit."),
-    Field("FIND_CALLS_PER_CYCLE", "Find", "int", 2, "Find calls per cycle",
-          "How much of the rate budget the finder may spend per cycle. Low on "
-          "purpose - copying a trade is always more urgent than finding a new "
-          "wallet to copy."),
+    Field("FIND_INTERVAL_SEC", "Find", "int", 180, "Find every",
+          "How often the background finder is allowed to do anything at all. "
+          "This is the setting that makes it slow: the cycle runs every few "
+          "seconds, so bounding the finder per cycle is not a rate limit - "
+          "two calls per cycle at an eight-second cycle is 900 calls an hour.", "s"),
+    Field("FIND_CALLS_PER_CYCLE", "Find", "int", 2, "Find calls per turn",
+          "How many calls the finder may spend each time its interval comes "
+          "round. Low on purpose - copying a trade is always more urgent than "
+          "finding a new wallet to copy."),
     Field("FIND_TRADERS_PER_TOKEN", "Find", "int", 50, "Traders per token",
           "How deep to read each token's profit ranking. Free, in call terms - "
           "one call returns up to 100 either way."),
@@ -161,6 +166,11 @@ FIELDS: tuple[Field, ...] = (
     Field("LIVE_TRADING", "Execution", "bool", False, "Live trading",
           "Off = paper. Every decision still runs and is recorded; only the "
           "submission is skipped. Also needs MEMESOL_ALLOW_LIVE=1."),
+    Field("MAX_CALLS_PER_HOUR", "Execution", "int", 250, "Hourly call ceiling",
+          "A hard cap on GMGN calls per hour, independent of the per-second "
+          "budget. The per-second bucket cannot stop a loop that runs every "
+          "eight seconds from making 900 calls an hour - it says yes to each "
+          "one, correctly. This is what counts the hours. 0 = no ceiling.", "/h"),
     Field("GMGN_PLAN", "Execution", "text", "free", "GMGN plan",
           "free / plus / pro. Sets the local rate budget, which refuses a call "
           "before GMGN does - their refusal is a five-minute ban."),

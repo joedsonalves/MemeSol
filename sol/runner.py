@@ -203,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     conn = store.connect()
     if wallets.ensure_seed(conn):
         log("seeded the first target")
-    budget.configure(settings.load(conn).gmgn_plan)
+    _boot = settings.load(conn)
+    budget.configure(_boot.gmgn_plan, _boot.max_calls_per_hour)
 
     if not gmgn.is_configured():
         log("gmgn-cli has no API key yet - run `gmgn-cli config`, create the key "
