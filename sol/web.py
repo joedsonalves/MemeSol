@@ -789,7 +789,10 @@ function verifyLine(t) {
   const v = t.verification;
   if (v && v.status === "running")
     return '<span class="dim"><span class="spin"></span>auditing this wallet\u2026 '
-      + 'this takes a minute or two</span>';
+      + 'this takes a minute or two</span>'
+      + '<button class="ghost" title="If it has been longer than that the audit '
+      + 'process is gone - this starts a fresh one." '
+      + 'onclick="verifyWallet(&quot;' + t.address + '&quot;, true)">restart</button>';
   const label = v && v.status === "done" ? "re-verify" : "verify wallet";
   const failed = v && v.status === "failed"
     ? '<span class="down">verification failed: ' + esc(v.headline) + '</span>' : '';
@@ -801,9 +804,9 @@ function verifyLine(t) {
     + label + '</button>';
 }
 
-async function verifyWallet(address) {
+async function verifyWallet(address, force) {
   try {
-    await post("/api/verify", { address });
+    await post("/api/verify", { address, force: !!force });
     toast("Auditing the wallet - this takes a minute or two");
     load();
     setTimeout(load, 15000);
@@ -1162,6 +1165,10 @@ function renderFind() {
             + '<td class="row" style="justify-content:flex-end">'
               + (running
                   ? '<span class="dim"><span class="spin"></span>auditing\u2026</span>'
+                    + '<button class="ghost" title="An audit takes a minute or two. '
+                    + 'If it has been longer its process is gone - this starts a '
+                    + 'fresh one." onclick="verifyWallet(&quot;' + w.address
+                    + '&quot;, true)">restart</button>'
                   : '<button class="ghost" onclick="verifyWallet(&quot;' + w.address
                     + '&quot;)">' + (v && v.status === 'done' ? 're-verify' : 'verify')
                     + '</button>')
@@ -1369,7 +1376,8 @@ class Handler(BaseHTTPRequestHandler):
                         self._json({"error": "not a tracked wallet"}, 400)
                     else:
                         current = verify.latest(conn, address)
-                        if current and current["status"] == "running":
+                        if (current and current["status"] == "running"
+                                and not payload.get("force")):
                             self._json({"ok": True, "already": True})
                         else:
                             threading.Thread(target=run_verification,
@@ -1432,6 +1440,10 @@ def serve(host: str | None = None, port: int | None = None) -> None:
     port = port or config.PORT
     conn = store.connect()
     wallets.ensure_seed(conn)
+    # Anything left "running" belongs to a process that is no longer here.
+    stale = verify.reap(conn)
+    if stale:
+        print(f"closed {stale} audit(s) left running by a previous process")
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.conn = conn                       # one connection, guarded by _lock
     print(f"MemeSol dashboard on http://{host}:{port}")
