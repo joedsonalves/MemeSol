@@ -82,15 +82,22 @@ def _note_rate_limit(payload: str) -> RateLimited:
     return RateLimited(payload.strip()[:300] or "rate limited", reset_at)
 
 
-def _extract_json(text: str) -> Any:
+def _extract_json(text: str | None) -> Any:
     """Parse the CLI's stdout.
 
     `--raw` prints JSON, but a stray banner line has to be survivable - the
     alternative is a cycle dying because of a version notice.
+
+    `text` is typed optional because it has arrived as `None` in practice: a
+    process that exits 0 having written nothing. That used to surface as an
+    `AttributeError` from inside the client, which is both useless to read and
+    not something callers catch - they catch `MemeSolError`. An empty reply is
+    a failed call, and it now says so in the one vocabulary everything here
+    already speaks.
     """
-    text = text.strip()
+    text = (text or "").strip()
     if not text:
-        raise BadResponse("gmgn-cli returned nothing")
+        raise BadResponse("gmgn-cli returned nothing - exited cleanly with no output")
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -122,7 +129,13 @@ def run(*args: str, timeout: int = 60) -> Any:
     command = [_resolve(config.GMGN_CLI), *args, "--raw"]
     try:
         done = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout, shell=False
+            command, capture_output=True, text=True, timeout=timeout, shell=False,
+            # UTF-8 explicitly, because `text=True` alone decodes with the
+            # console locale - cp1252 on this machine - and memecoin tickers are
+            # full of emoji and CJK. One such token anywhere in a response and
+            # the whole call died with a UnicodeDecodeError from inside the
+            # standard library, which no caller was catching.
+            encoding="utf-8", errors="replace",
         )
     except FileNotFoundError as exc:
         raise NotConfigured(
@@ -168,6 +181,7 @@ def is_configured() -> bool:
         done = subprocess.run(
             [_resolve(config.GMGN_CLI), "config", "--check"],
             capture_output=True, text=True, timeout=20, shell=False,
+            encoding="utf-8", errors="replace",
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
@@ -216,6 +230,39 @@ def activity(wallet: str, kinds: tuple[str, ...] = ("buy", "sell", "transferIn",
     if not isinstance(payload, dict):
         raise BadResponse("activity: expected an object")
     return {"activities": payload.get("activities") or [], "next": payload.get("next") or ""}
+
+
+def tracked_trades(stream: str = "smartmoney", limit: int = 200) -> list[dict]:
+    """Recent trades from GMGN's Smart Money or KOL stream.
+
+    The source of candidate wallets: each row carries the `maker` that made the
+    trade, which is the address worth looking at.
+    """
+    payload = run("track", stream, "--chain", config.CHAIN, "--limit", str(int(limit)))
+    if isinstance(payload, dict):
+        payload = payload.get("list") or payload.get("data") or []
+    if not isinstance(payload, list):
+        raise BadResponse(f"track {stream}: expected a list")
+    return payload
+
+
+def wallet_profits(wallets_: list[str], period: str = "7d") -> list[dict]:
+    """Batch P&L for up to 100 wallets in one call.
+
+    The whole reason screening is affordable: 100 wallets priced for the weight
+    of three, against a free-plan bucket of five per second.
+    """
+    if not wallets_:
+        return []
+    args = ["portfolio", "profits", "--chain", config.CHAIN, "--period", period]
+    for address in wallets_[:100]:
+        args += ["--wallet", address]
+    payload = run(*args, timeout=120)
+    if isinstance(payload, dict):
+        payload = payload.get("list") or payload.get("data") or []
+    if not isinstance(payload, list):
+        raise BadResponse("portfolio profits: expected a list")
+    return payload
 
 
 def created_tokens(wallet: str) -> dict:
