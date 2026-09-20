@@ -264,6 +264,18 @@ CREATE TABLE IF NOT EXISTS find_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_find_queue_pending ON find_queue(mined_at, added_at);
 
+-- The cooldown, shared. GMGN bans an IP, not a process - and the runner, the
+-- dashboard and any script I run by hand all leave from the same IP. Each one
+-- keeping its own in-memory cooldown meant a process backing off correctly
+-- while the other two kept calling and extended the ban for everybody. Seven
+-- separate episodes in one day read as 36 bans for exactly that reason.
+CREATE TABLE IF NOT EXISTS rate_limit (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    until    INTEGER NOT NULL DEFAULT 0,
+    noted_at INTEGER NOT NULL DEFAULT 0,
+    route    TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -390,6 +402,54 @@ def beat(conn: sqlite3.Connection, error: str = "") -> None:
         "UPDATE heartbeat SET last_error = ?, error_at = ? WHERE id = 1",
         (error[:1000], now() if error else None),
     )
+
+
+def note_cooldown(until: float, route: str = "") -> None:
+    """Tell every other process that this IP is in the penalty box."""
+    try:
+        conn = connect()
+        try:
+            conn.execute(
+                "INSERT INTO rate_limit (id, until, noted_at, route) "
+                "VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "until = MAX(rate_limit.until, excluded.until), "
+                "noted_at = excluded.noted_at, route = excluded.route",
+                (int(until), now(), route[:60]))
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def clear_cooldown() -> None:
+    """Drop the shared cooldown outright.
+
+    Deliberately a separate function rather than `note_cooldown(0)`, because
+    noting takes the MAX - a ban must never be shortened by a later, smaller
+    claim, since believing a ban is over early is the one mistake that
+    guarantees the next one. Clearing is a different intention and says so.
+    """
+    try:
+        conn = connect()
+        try:
+            conn.execute("UPDATE rate_limit SET until = 0 WHERE id = 1")
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def shared_cooldown() -> int:
+    """Seconds left on the cooldown any process last observed. 0 when clear."""
+    try:
+        conn = connect()
+        try:
+            found = row(conn, "SELECT until FROM rate_limit WHERE id = 1")
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+    return max(0, int((found or {}).get("until", 0) - now()))
 
 
 def record_call(route: str, weight: int, outcome: str = "ok") -> None:
