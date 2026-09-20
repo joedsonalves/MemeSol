@@ -32,6 +32,9 @@ from .errors import MemeSolError, RateLimited
 #: the database because it is scheduling, not history.
 _last: dict[tuple[str, str], float] = {}
 
+#: So the "I am stretching the intervals" notice is logged once, not per cycle.
+_paced: dict[str, Any] = {}
+
 
 def log(message: str) -> None:
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -126,6 +129,49 @@ def _due(address: str, kind: str, every: float, now: float, force: bool) -> bool
     return force or (now - _last.get((address, kind), 0.0) >= every)
 
 
+def pace(s: Any, targets: int) -> dict:
+    """Intervals that fit the hourly ceiling, given how many targets there are.
+
+    The cadences were chosen for one target and they do not divide by ten.
+    Activity alone, every 20s across ten wallets, is 1,800 calls an hour
+    against a ceiling of 250 - so a second target used to be free and a tenth
+    one was a ban.
+
+    Rather than make that my problem to remember, the intervals stretch: the
+    ceiling is shared out in proportion to what each read is worth, and
+    activity gets the largest share because it is the read that decides how
+    late I am to a trade. Holdings are batched into nothing here - they are
+    still one call per wallet - so they cost the most per target and stretch
+    the most.
+    """
+    base = {"activity": float(s.poll_sec), "holdings": float(s.holdings_poll_sec),
+            "stats": float(s.stats_poll_sec)}
+    ceiling = int(s.max_calls_per_hour or 0)
+    if not s.auto_pace or not ceiling or targets <= 0:
+        return {**base, "fitted": False, "budgeted": 0.0}
+
+    # Leave a third of the ceiling for everything that is not target polling:
+    # position pricing, the finder, an audit I might start by hand.
+    allowance = ceiling * 0.66
+    # Per hour, at the configured intervals: activity and holdings cost one
+    # call per target each; stats is now a single batched call for all of them.
+    per_hour = (targets * 3600 / base["activity"]
+                + targets * 3600 / base["holdings"]
+                + 3600 / base["stats"])
+    if per_hour <= allowance:
+        return {**base, "fitted": False, "budgeted": per_hour}
+
+    stretch = per_hour / allowance
+    return {
+        "activity": base["activity"] * stretch,
+        "holdings": base["holdings"] * stretch,
+        "stats": base["stats"],          # already one call however many targets
+        "fitted": True,
+        "stretch": stretch,
+        "budgeted": allowance,
+    }
+
+
 def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[str]:
     """Re-read each active target, each kind of read on its own cadence.
 
@@ -137,12 +183,34 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
 
     read: list[str] = []
     now = time.time()
-    for target in wallets.active_targets(conn):
+    active = wallets.active_targets(conn)
+    every = pace(s, len(active))
+    if every.get("fitted") and not _paced.get("warned"):
+        log(f"  ~ {len(active)} targets: stretching the poll intervals "
+            f"{every['stretch']:.1f}x to fit {int(s.max_calls_per_hour)} calls/hour "
+            f"(activity every {every['activity']:.0f}s)")
+        _paced["warned"] = True
+
+    # Profitability is one batched call for every target, so it is decided
+    # once rather than per wallet.
+    due_stats = [t["address"] for t in active
+                 if _due(t["address"], "stats", every["stats"], now, force)]
+    if due_stats:
+        try:
+            tracker.snapshot_stats_many(conn, due_stats, period="7d")
+            for address in due_stats:
+                _last[(address, "stats")] = now
+        except RateLimited:
+            raise
+        except MemeSolError as exc:
+            log(f"  ! could not read stats for {len(due_stats)} target(s): {exc}")
+
+    for target in active:
         address = target["address"]
         want = {
-            "do_activity": _due(address, "activity", s.poll_sec, now, force),
-            "do_holdings": _due(address, "holdings", s.holdings_poll_sec, now, force),
-            "do_stats": _due(address, "stats", s.stats_poll_sec, now, force),
+            "do_activity": _due(address, "activity", every["activity"], now, force),
+            "do_holdings": _due(address, "holdings", every["holdings"], now, force),
+            "do_stats": False,
         }
         if not any(want.values()):
             continue
