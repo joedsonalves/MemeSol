@@ -20,7 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import config, exits, mimic, mirror, positions, settings, sizing, store, trade, wallets
+from . import (budget, config, exits, gmgn, mimic, mirror, positions,
+               settings, sizing, store, trade, wallets)
 from .errors import MemeSolError
 
 _lock = threading.Lock()
@@ -155,6 +156,9 @@ def state(conn: sqlite3.Connection) -> dict:
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
         "sizing": sizing.describe(conn, s),
+        "api": {**store.call_usage(conn), "plan": s.gmgn_plan,
+                "budget_headroom": budget.headroom(),
+                "cooldown": gmgn.cooldown_remaining()},
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
         "now": store.now(),
     }
@@ -282,6 +286,8 @@ PAGE = r"""<!doctype html>
   <div class="cards" id="capital"></div>
 
   <div id="sizing"></div>
+
+  <div id="api"></div>
 
   <h2>My positions</h2>
   <div id="positions"></div>
@@ -425,6 +431,30 @@ function renderSizing() {
           + ')</span></span>'
         : '<span class="dim">flat sizing</span>')
     + (z.ceiling ? '<span class="tag">ceiling ' + usd(z.ceiling, 0) + '</span>' : '')
+    + '</div></div>';
+}
+
+function renderApi() {
+  const a = S.api || {};
+  const day = a.day || {}, hour = a.hour || {}, total = a.total || {};
+  const tip = "GMGN's limit is a leaky bucket measured per second, not per day - "
+    + "on the free plan, 5 weight units per second with a burst of 5. There is no "
+    + "published daily cap. What a day's count tells me is whether my polling "
+    + "cadence is sane, and the rate-limited count tells me whether the local "
+    + "budget is doing its job: every one of those is a five-minute ban that "
+    + "every retry would have extended. Routes cost 2-3 weight each; one full "
+    + "read of a target costs about 8.";
+  $("api").innerHTML = '<div class="card" style="margin-top:10px"><div class="row">'
+    + '<span class="k">GMGN</span>' + info(tip)
+    + '<span class="tag">' + esc(a.plan || 'free') + ' plan</span>'
+    + '<span class="dim">' + (hour.calls || 0) + ' calls this hour \u00b7 '
+      + (day.calls || 0) + ' today \u00b7 ' + (day.weight || 0) + ' weight</span>'
+    + '<span class="grow"></span>'
+    + (day.limited
+        ? '<span class="down">' + day.limited + ' rate-limited today</span>'
+        : '<span class="up">never rate-limited today</span>')
+    + (total.limited ? '<span class="dim">' + total.limited + ' all time</span>' : '')
+    + (a.cooldown ? '<span class="warn">cooling down ' + a.cooldown + 's</span>' : '')
     + '</div></div>';
 }
 
@@ -745,7 +775,7 @@ async function load() {
       if (!FLOW[t.address] && t.flow)
         FLOW[t.address] = { kind: "trades", rows: t.flow.rows, more: t.flow.more };
     });
-    renderWarnings(); renderCapital(); renderSizing();
+    renderWarnings(); renderCapital(); renderSizing(); renderApi();
     renderPositions(); renderRules();
     renderTargets(); renderSettings(); renderSkips(); renderClosed();
   } catch (e) { toast("Could not reach the dashboard server: " + e.message); }

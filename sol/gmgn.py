@@ -25,7 +25,7 @@ import time
 from functools import lru_cache
 from typing import Any
 
-from . import budget, config
+from . import budget, config, store
 from .errors import BadResponse, CliFailed, NotConfigured, RateLimited
 
 #: Copied from GMGN's chain-currency table, never from memory: the last digit
@@ -117,6 +117,8 @@ def run(*args: str, timeout: int = 60) -> Any:
     if not budget.take(args):
         raise RateLimited("local rate budget is empty - skipping rather than risking a ban")
 
+    route = " ".join(args[:2])
+    weight = budget.weight_of(args)
     command = [_resolve(config.GMGN_CLI), *args, "--raw"]
     try:
         done = subprocess.run(
@@ -135,7 +137,9 @@ def run(*args: str, timeout: int = 60) -> Any:
     blob = f"{done.stdout}\n{done.stderr}"
     if done.returncode != 0:
         if _looks_rate_limited(blob):
+            store.record_call(route, weight, "rate_limited")
             raise _note_rate_limit(blob)
+        store.record_call(route, weight, "failed")
         if "401" in blob or "403" in blob:
             raise NotConfigured(
                 "GMGN refused the credentials. Check `gmgn-cli config --check`, "
@@ -144,6 +148,7 @@ def run(*args: str, timeout: int = 60) -> Any:
             )
         raise CliFailed(" ".join(args), done.returncode, done.stderr or done.stdout)
 
+    store.record_call(route, weight, "ok")
     payload = _extract_json(done.stdout)
     if isinstance(payload, dict):
         code = payload.get("code")
