@@ -160,7 +160,8 @@ def state(conn: sqlite3.Connection) -> dict:
         "tag_glossary": tags.glossary(),
         "find": {
             "shortlist": [{**c, "verification": verify.latest(conn, c["address"])}
-                          for c in find.shortlist(conn, rank_by=s.find_rank_by)],
+                          for c in find.shortlist(conn, limit=150,
+                                                  rank_by=s.find_rank_by)],
             "rank_by": s.find_rank_by,
             "moonshot_x": float(s.find_moonshot_x or 10),
             "profile": find.profile_state(conn),
@@ -305,6 +306,26 @@ PAGE = r"""<!doctype html>
           border:2px solid var(--line); border-top-color:var(--accent);
           animation:spin .8s linear infinite; margin-right:6px; vertical-align:-1px; }
   @keyframes spin { to { transform:rotate(360deg); } }
+  /* The verdict is far too long for a hover bubble - and a bubble inside a
+     horizontally scrolling table gets clipped by the scroll container, which
+     is exactly how it ended up unreadable. It opens as a panel instead. */
+  #modal { position:fixed; inset:0; background:rgba(10,12,18,.55); z-index:200;
+           display:none; align-items:flex-start; justify-content:center;
+           padding:40px 16px; overflow-y:auto; }
+  #modal.on { display:flex; }
+  #modal .sheet { background:var(--card); border:1px solid var(--line);
+                  border-radius:13px; max-width:660px; width:100%;
+                  padding:20px 22px; box-shadow:0 24px 60px rgba(0,0,0,.35); }
+  #modal h3 { margin:0 0 4px; font-size:15px; }
+  #modal .close { float:right; }
+  #modal .block { margin-top:14px; }
+  #modal .block .k { margin-bottom:6px; }
+  #modal ul { margin:0; padding-left:18px; }
+  #modal li { margin-bottom:6px; line-height:1.55; }
+  th.sortable { cursor:pointer; user-select:none; }
+  th.sortable:hover { color:var(--accent); }
+  th.sorted { color:var(--accent); }
+  .filters { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
   .warn-box { background:var(--card); border:1px solid var(--warn);
               border-left:4px solid var(--warn); border-radius:9px;
               padding:11px 14px; margin-bottom:12px; }
@@ -356,6 +377,7 @@ PAGE = r"""<!doctype html>
   <h2>Closed positions</h2>
   <div id="closed"></div>
 </div>
+<div id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet" id="modal-body"></div></div>
 <div id="toast"></div>
 
 <script>
@@ -392,6 +414,19 @@ function info(text, align) {
   return '<span class="info' + (align === 'right' ? ' right' : '') + '">i'
     + '<span class="tip">' + esc(text) + '</span></span>';
 }
+
+// Inside a scrolling table a styled bubble gets clipped, so anything in a cell
+// uses the browser's own tooltip - it never clips and never overlaps a row.
+function hint(text) {
+  return '<span class="info" title="' + esc(text) + '">i</span>';
+}
+
+function openModal(html) {
+  $("modal-body").innerHTML = html;
+  $("modal").classList.add("on");
+}
+function closeModal() { $("modal").classList.remove("on"); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
 function toast(message) {
   const el = $("toast");
@@ -606,7 +641,7 @@ function renderTargets() {
 
     return '<div class="card" style="margin-bottom:16px">'
       + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>'
-      + sealFor(t.verification)
+      + sealFor(t.verification, t.address)
       + '<span class="dim">' + esc(t.address) + '</span>'
       + info((t.modes || []).map(m => m.toUpperCase() + ' \u2014 '
           + ((t.mode_help || {})[m] || '')).join('\n\n'))
@@ -706,22 +741,44 @@ async function setMode(address, mode) {
 
 // A pass is a reason to look closer, never a reason to stop looking - so the
 // tooltip carries the reasoning and the caveat, not just the word.
-function sealFor(v) {
+function sealFor(v, address) {
   if (!v || v.status !== "done" || !v.verdict) return "";
   const mark = v.verdict === "pass" ? "\u2713" : v.verdict === "caution" ? "!" : "\u2715";
   const klass = v.verdict === "pass" ? "" : " " + v.verdict;
-  const body = '<b>' + esc(v.verdict.toUpperCase()) + ' \u00b7 ' + v.score + '/100</b>'
-    + '<div style="margin:5px 0 7px">' + esc(v.headline) + '</div>'
-    + (v.reasons || []).slice(0, 4).map(r => '\u2022 ' + esc(r)).join('<br>')
+  return '<span class="seal' + klass + '" title="' + esc(v.verdict.toUpperCase())
+    + ' \u00b7 ' + v.score + '/100 \u2014 click to read the full audit" '
+    + 'onclick="event.stopPropagation();openVerdict(&quot;' + address + '&quot;)">'
+    + mark + '</span>';
+}
+
+function openVerdict(address) {
+  const w = ((S.find || {}).shortlist || []).find(x => x.address === address)
+    || (S.targets || []).find(x => x.address === address);
+  const v = w && w.verification;
+  if (!v) return;
+  const colour = v.verdict === "pass" ? "up" : v.verdict === "fail" ? "down" : "warn";
+  const list = (rows) => '<ul>' + rows.map(r => '<li>' + esc(r) + '</li>').join("") + '</ul>';
+  openModal(
+    '<button class="ghost close" onclick="closeModal()">close</button>'
+    + '<h3>' + short(address) + ' \u00b7 <span class="' + colour + '">'
+      + esc(v.verdict.toUpperCase()) + ' ' + v.score + '/100</span></h3>'
+    + '<div class="dim" style="font-size:11px">audited ' + ago(v.at)
+      + ' ago by Claude, from on-chain evidence</div>'
+    + '<div class="block"><b>' + esc(v.headline) + '</b></div>'
+    + ((v.reasons || []).length
+        ? '<div class="block"><div class="k dim">What it found</div>'
+          + list(v.reasons) + '</div>' : '')
     + ((v.red_flags || []).length
-        ? '<div style="margin-top:7px;color:var(--warn)"><b>Red flags</b><br>'
-          + v.red_flags.slice(0, 4).map(r => '\u2022 ' + esc(r)).join('<br>') + '</div>'
+        ? '<div class="block"><div class="k warn">Red flags</div>'
+          + '<div class="warn">' + list(v.red_flags) + '</div></div>' : '')
+    + (v.would_change_my_mind
+        ? '<div class="block"><div class="k dim">What would change this verdict</div>'
+          + '<div style="line-height:1.6">' + esc(v.would_change_my_mind) + '</div></div>'
         : '')
-    + '<div style="margin-top:8px;color:var(--dim)">Checked ' + ago(v.at)
-    + ' ago by Claude, from on-chain evidence. A heuristic read, not an audit '
-    + '\u2014 it cannot see an off-chain arrangement.</div>';
-  return '<span class="seal' + klass + '">' + mark + '<span class="tip">' + body
-    + '</span></span>';
+    + '<div class="block dim" style="font-size:11px;line-height:1.6">A heuristic '
+      + 'read of on-chain behaviour by a language model \u2014 not an audit, and '
+      + 'it cannot see an off-chain arrangement. A pass is a reason to look '
+      + 'closer, never a reason to stop looking.</div>');
 }
 
 function verifyLine(t) {
@@ -764,7 +821,8 @@ function tagChip(tag) {
             + '\u2014 treat it as weaker.)'
           : g.source === "none" ? '' : '\n\n(GMGN\'s own definition.)')
     : "Not a tag I have a definition for yet.";
-  return '<span class="chip ' + klass + '">' + esc(tag) + info(text) + '</span>';
+  return '<span class="chip ' + klass + '" title="' + esc(text) + '">'
+    + esc(tag) + '</span>';
 }
 
 function tagList(tags_) {
@@ -855,6 +913,86 @@ async function saveSettings() {
   } catch (e) { toast(e.message); }
 }
 
+// Sorting and filtering live in the browser, over whatever `rank by` asked the
+// server for. They are different jobs: `rank by` decides *which* wallets are
+// worth returning at all; these decide how I read the ones in front of me.
+const FIND_VIEW = { sort: "", dir: "desc", verdict: "", style: "" };
+
+//: column key -> how to pull a comparable value out of a row
+const FIND_COLUMNS = {
+  wallet: w => w.address || "",
+  tags: w => w.tags || "",
+  realised: w => w.realized_profit || 0,
+  roi: w => w.roi || 0,
+  best: w => (w.profiled_at ? w.best_multiple : -1),
+  style: w => w.style || "",
+  seen: w => w.trades_seen || 0,
+};
+
+function sortFind(key) {
+  if (FIND_VIEW.sort === key) {
+    // Second click flips it; a third clears back to the server's ranking.
+    if (FIND_VIEW.dir === "desc") FIND_VIEW.dir = "asc";
+    else { FIND_VIEW.sort = ""; FIND_VIEW.dir = "desc"; }
+  } else {
+    FIND_VIEW.sort = key;
+    FIND_VIEW.dir = "desc";
+  }
+  renderFind();
+}
+
+function setFindFilter(what, value) { FIND_VIEW[what] = value; renderFind(); }
+
+function clearFindView() {
+  FIND_VIEW.sort = ""; FIND_VIEW.dir = "desc";
+  FIND_VIEW.verdict = ""; FIND_VIEW.style = "";
+  renderFind();
+}
+
+function verdictOf(w) {
+  const v = w.verification;
+  if (!v) return "unverified";
+  if (v.status === "running") return "running";
+  if (v.status === "failed") return "error";
+  return v.verdict || "unverified";
+}
+
+//: A style string is "repeat big shots, swing trader" - the pace is the half
+//: worth filtering on, so it is matched rather than compared whole.
+function paceOf(w) {
+  const style = (w.style || "").toLowerCase();
+  if (style.includes("scalper")) return "scalper";
+  if (style.includes("day trader")) return "day trader";
+  if (style.includes("swing")) return "swing trader";
+  if (style) return "unknown pace";
+  return "not profiled";
+}
+
+function viewOf(rows) {
+  let out = rows.slice();
+  if (FIND_VIEW.verdict) out = out.filter(w => verdictOf(w) === FIND_VIEW.verdict);
+  if (FIND_VIEW.style) out = out.filter(w => paceOf(w) === FIND_VIEW.style);
+  if (FIND_VIEW.sort) {
+    const pick = FIND_COLUMNS[FIND_VIEW.sort];
+    const way = FIND_VIEW.dir === "asc" ? 1 : -1;
+    out.sort((a, b) => {
+      const x = pick(a), y = pick(b);
+      if (typeof x === "string" || typeof y === "string")
+        return String(x).localeCompare(String(y)) * way;
+      return (x - y) * way;
+    });
+  }
+  return out;
+}
+
+function findHeader(label, key, tipText) {
+  const active = FIND_VIEW.sort === key;
+  const arrow = active ? (FIND_VIEW.dir === "desc" ? " \u25be" : " \u25b4") : "";
+  return '<th class="sortable' + (active ? ' sorted' : '') + '" '
+    + 'onclick="sortFind(&quot;' + key + '&quot;)">' + esc(label) + arrow
+    + (tipText ? ' ' + hint(tipText) : '') + '</th>';
+}
+
 function renderFind() {
   const f = S.find || {}, c = f.counts || {}, q = f.queue || {},
         pr = f.profile || {};
@@ -863,18 +1001,17 @@ function renderFind() {
     : '';
 
   const tip = "Where a target comes from when I stop pasting addresses. It reads "
-    + "GMGN's Smart Money and KOL trade streams, collects the wallets behind "
-    + "those trades, then prices them all in one batched call and applies the "
-    + "Find gates. Surviving wallets appear here. Nothing is ever added "
-    + "automatically \u2014 verify it, open it on GMGN and look at it yourself, "
-    + "then add it if you want it.";
+    + "GMGN's Smart Money and KOL trade streams and the profit rankings of "
+    + "trending tokens, prices everything it finds in one batched call, and "
+    + "applies the Find gates. Nothing is ever added automatically \u2014 verify "
+    + "it, open it on GMGN and look at it yourself, then add it if you want it.";
 
   const head = '<div class="card" style="margin-bottom:12px"><div class="row">'
     + '<button onclick="sweep()"' + (f.running ? ' disabled' : '') + '>'
       + (f.running ? 'searching\u2026' : 'find wallets') + '</button>'
     + info(tip)
     + (f.running ? '<span class="dim"><span class="spin"></span>reading the '
-        + 'smart-money and KOL streams</span>' : '')
+        + 'streams and the trending rankings</span>' : '')
     + '<span class="dim">rank by</span>'
     + '<select onchange="setRank(this.value)" style="font:inherit;font-size:11px;'
       + 'padding:3px 6px;border-radius:6px;border:1px solid var(--line);'
@@ -884,12 +1021,14 @@ function renderFind() {
           .map(([v, label]) => '<option value="' + v + '"'
             + (f.rank_by === v ? ' selected' : '') + '>' + label + '</option>').join("")
       + '</select>'
-    + info("Money made is the safe default, but it ranks a wallet that turned "
-           + "$2m into $2.1m above one that turned $1,000 into $100,000. If the "
-           + "hunt is for wallets that catch the big ones - buy at a $20k market "
-           + "cap, sell at $2m - rank by biggest single shot instead. Blended "
-           + "ROI actively hides those: one 100x alongside fifty equal losses "
-           + "averages out to a 96% return, which looks like nothing.")
+    + info("This decides which wallets the server returns at all, and in what "
+           + "order. Money made is the safe default, but it ranks a wallet that "
+           + "turned $2m into $2.1m above one that turned $1,000 into $100,000. "
+           + "For wallets that catch the big ones, rank by biggest single shot: "
+           + "blended ROI actively hides those, because one 100x alongside fifty "
+           + "equal losses averages out to 96%, which looks like nothing. "
+           + "Sorting a column below is a different thing \u2014 it reorders what "
+           + "is already on screen.")
     + '<span class="grow"></span>'
     + '<span class="dim">' + (c.shortlisted || 0) + ' shortlisted \u00b7 '
       + (c.added || 0) + ' adopted \u00b7 ' + (c.rejected || 0) + ' rejected \u00b7 '
@@ -904,7 +1043,7 @@ function renderFind() {
                  + "cycle \u2014 slowly, in the background, without ever bursting. "
                  + "Nothing is lost if it stops: whatever is unmined stays queued.")
           + '<span class="dim">' + q.mined + ' of ' + q.total + ' tokens read'
-          + (pr.pending ? ' \u00b7 ' + pr.done + ' of ' + pr.total
+          + (pr.total ? ' \u00b7 ' + pr.done + ' of ' + pr.total
              + ' wallets profiled' : '')
           + (q.pending ? ' \u00b7 ' + q.pending + ' queued' : ' \u00b7 done')
           + '</span>'
@@ -914,53 +1053,127 @@ function renderFind() {
         : '')
     + '</div>';
 
-  const list = (f.shortlist || []).length
-    ? '<div class="scroll"><table><thead><tr>'
-      + ['Wallet', 'Tags', 'Realised', 'ROI', 'Best shot', 'Style', 'Seen', '']
-          .map(h => '<th>' + h + '</th>').join("")
-      + '</tr></thead><tbody>' + f.shortlist.map(w => {
-        const v = w.verification;
-        const running = v && v.status === "running";
-        return '<tr>'
-          + '<td><b>' + short(w.address) + '</b>' + sealFor(v)
-            + (w.status === 'added' ? '<span class="tag">tracked</span>' : '')
-            + '<div class="dim">'
-            + (w.name ? 'nickname \u201c' + esc(w.name) + '\u201d \u00b7 ' : '')
-            + 'found via ' + esc(w.source) + '</div></td>'
-          + '<td style="text-align:left;white-space:normal;max-width:230px">'
-            + tagList(w.tags) + '</td>'
-          + '<td class="' + sign(w.realized_profit) + '">' + usd(w.realized_profit, 0)
-            + ' <span class="dim">' + esc(w.period) + '</span></td>'
-          + '<td class="' + sign(w.roi) + '">' + (w.roi * 100).toFixed(0) + '%</td>'
-          + '<td>' + (w.profiled_at
-              ? '<b class="' + (w.best_multiple >= (f.moonshot_x || 10) ? 'up' : '')
-                + '">' + w.best_multiple.toFixed(1) + 'x</b>'
-                + (w.best_symbol ? ' <span class="dim">' + esc(w.best_symbol) + '</span>' : '')
-                + (w.moonshots > 1
-                    ? '<div class="up" style="font-size:10px">' + w.moonshots
-                      + ' above ' + (f.moonshot_x || 10) + 'x</div>' : '')
-              : '<span class="dim">not profiled</span>') + '</td>'
-          + '<td class="dim" style="white-space:normal;max-width:150px">'
-            + esc(w.style || '-')
-            + (w.avg_hold_hours ? '<div>holds ' + w.avg_hold_hours.toFixed(1) + 'h</div>' : '')
-            + '</td>'
-          + '<td class="dim">' + w.trades_seen + 'x</td>'
-          + '<td class="row" style="justify-content:flex-end">'
-            + (running
-                ? '<span class="dim"><span class="spin"></span>auditing\u2026</span>'
-                : '<button class="ghost" onclick="verifyWallet(&quot;' + w.address
-                  + '&quot;)">' + (v && v.status === 'done' ? 're-verify' : 'verify')
-                  + '</button>')
-            + '<a class="ghost btn" href="' + esc(w.gmgn_url) + '" target="_blank" '
-              + 'rel="noopener noreferrer">GMGN \u2197</a>'
-            + (w.status === 'added' ? ''
-                : '<button onclick="adopt(&quot;' + w.address + '&quot;)">add as target</button>')
-            + '<button class="ghost" onclick="dismissWallet(&quot;' + w.address
-              + '&quot;)">dismiss</button>'
-          + '</td></tr>';
-      }).join("") + '</tbody></table></div>'
+  const all = f.shortlist || [];
+  const rows = viewOf(all);
+
+  // Counts come from everything returned, not from the filtered view, so a
+  // button never reads "0" for a state that simply is not showing.
+  const tally = {};
+  all.forEach(w => { const k = verdictOf(w); tally[k] = (tally[k] || 0) + 1; });
+  const paces = {};
+  all.forEach(w => { const k = paceOf(w); paces[k] = (paces[k] || 0) + 1; });
+
+  const verdictButtons = [
+    ["", "all"], ["pass", "approved"], ["caution", "caution"], ["fail", "failed"],
+    ["unverified", "unverified"], ["running", "auditing"], ["error", "errored"],
+  ].filter(([v]) => !v || tally[v])
+   .map(([v, label]) => '<button class="ghost' + (FIND_VIEW.verdict === v ? ' on' : '')
+     + '" onclick="setFindFilter(&quot;verdict&quot;,&quot;' + v + '&quot;)">'
+     + label + (v ? ' <span class="dim">' + (tally[v] || 0) + '</span>' : '')
+     + '</button>').join("");
+
+  const styleOptions = ["", "scalper", "day trader", "swing trader",
+                        "unknown pace", "not profiled"]
+    .filter(v => !v || paces[v])
+    .map(v => '<option value="' + v + '"' + (FIND_VIEW.style === v ? ' selected' : '')
+      + '>' + (v ? esc(v) + ' (' + paces[v] + ')' : 'any style') + '</option>').join("");
+
+  const controls = '<div class="row filters" style="margin-bottom:9px">'
+    + '<span class="k dim">Show</span>'
+    + info("A filter, not a ranking. It hides rows; it does not reorder them, "
+           + "and it does not change which wallets the server returned. "
+           + "Approved means the audit returned a pass.")
+    + verdictButtons
+    + '<span class="dim" style="margin-left:6px">style</span>'
+    + '<select onchange="setFindFilter(&quot;style&quot;, this.value)" '
+      + 'style="font:inherit;font-size:11px;padding:3px 6px;border-radius:6px;'
+      + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
+      + styleOptions + '</select>'
+    + '<span class="grow"></span>'
+    + ((FIND_VIEW.sort || FIND_VIEW.verdict || FIND_VIEW.style)
+        ? '<span class="dim">' + rows.length + ' of ' + all.length + '</span>'
+          + '<button class="ghost" onclick="clearFindView()">clear view</button>'
+        : '<span class="dim">' + all.length + ' shown</span>')
+    + '</div>';
+
+  const list = all.length
+    ? controls + (rows.length
+      ? '<div class="scroll"><table><thead><tr>'
+        + findHeader("Wallet", "wallet")
+        + findHeader("Tags", "tags",
+            "GMGN's labels. Three kinds get mixed together: what the wallet does "
+            + "(smart_degen, wash_trader), how it is regarded (kol, whale), and "
+            + "which terminal it trades through (axiom, padre). Only the first "
+            + "kind should move a decision. Hover any chip for its meaning.")
+        + findHeader("Realised", "realised",
+            "Money actually taken off the table in the period, not paper gains.")
+        + findHeader("ROI", "roi",
+            "Realised profit divided by what was spent to make it, across every "
+            + "trade in the period. Blends the big wins into the losses, which "
+            + "is why it hides big-shot hunters.")
+        + findHeader("Best shot", "best",
+            "The biggest single-token result this wallet has had. 100x means it "
+            + "bought at a $20k market cap and sold at $2m \u2014 a 9,900% return "
+            + "on that one token. A second line appears when it has done it "
+            + "more than once, which is the difference between a habit and a "
+            + "coin flip.")
+        + findHeader("Style", "style",
+            "Read from how long it holds on closed positions, plus how big its "
+            + "wins get. A scalper is in and out within the hour; a swing trader "
+            + "holds for days. Neither is bad, but they are different things to "
+            + "copy \u2014 and only one of them is hunting big shots.")
+        + findHeader("Seen", "seen",
+            "How many separate sweeps turned this wallet up. A wallet that keeps "
+            + "reappearing is trading actively right now, rather than having had "
+            + "one good week months ago. It is a freshness signal, not a quality "
+            + "one.")
+        + '<th></th>'
+        + '</tr></thead><tbody>' + rows.map(w => {
+          const v = w.verification;
+          const running = v && v.status === "running";
+          return '<tr>'
+            + '<td><b>' + short(w.address) + '</b>' + sealFor(v, w.address)
+              + (w.status === 'added' ? '<span class="tag">tracked</span>' : '')
+              + '<div class="dim">'
+              + (w.name ? 'nickname \u201c' + esc(w.name) + '\u201d \u00b7 ' : '')
+              + 'found via ' + esc(w.source) + '</div></td>'
+            + '<td style="text-align:left;white-space:normal;max-width:210px">'
+              + tagList(w.tags) + '</td>'
+            + '<td class="' + sign(w.realized_profit) + '">' + usd(w.realized_profit, 0)
+              + ' <span class="dim">' + esc(w.period) + '</span></td>'
+            + '<td class="' + sign(w.roi) + '">' + (w.roi * 100).toFixed(0) + '%</td>'
+            + '<td>' + (w.profiled_at
+                ? '<b class="' + (w.best_multiple >= (f.moonshot_x || 10) ? 'up' : '')
+                  + '">' + w.best_multiple.toFixed(1) + 'x</b>'
+                  + (w.best_symbol ? ' <span class="dim">' + esc(w.best_symbol) + '</span>' : '')
+                  + (w.moonshots > 1
+                      ? '<div class="up" style="font-size:10px">' + w.moonshots
+                        + ' above ' + (f.moonshot_x || 10) + 'x</div>' : '')
+                : '<span class="dim">not profiled</span>') + '</td>'
+            + '<td class="dim" style="white-space:normal;max-width:140px">'
+              + esc(w.style || '-')
+              + (w.avg_hold_hours ? '<div>holds ' + w.avg_hold_hours.toFixed(1) + 'h</div>' : '')
+              + '</td>'
+            + '<td class="dim">' + w.trades_seen + 'x</td>'
+            + '<td class="row" style="justify-content:flex-end">'
+              + (running
+                  ? '<span class="dim"><span class="spin"></span>auditing\u2026</span>'
+                  : '<button class="ghost" onclick="verifyWallet(&quot;' + w.address
+                    + '&quot;)">' + (v && v.status === 'done' ? 're-verify' : 'verify')
+                    + '</button>')
+              + '<a class="ghost btn" href="' + esc(w.gmgn_url) + '" target="_blank" '
+                + 'rel="noopener noreferrer">GMGN \u2197</a>'
+              + (w.status === 'added' ? ''
+                  : '<button onclick="adopt(&quot;' + w.address + '&quot;)">add as target</button>')
+              + '<button class="ghost" onclick="dismissWallet(&quot;' + w.address
+                + '&quot;)">dismiss</button>'
+            + '</td></tr>';
+        }).join("") + '</tbody></table></div>'
+      : '<div class="empty">Nothing matches this view. '
+        + '<button class="ghost" onclick="clearFindView()">clear it</button></div>')
     : '<div class="empty">No shortlist yet. Press <b>find wallets</b> - it reads '
-      + 'the smart-money and KOL streams and screens whatever it finds.</div>';
+      + 'the trade streams and the profit rankings of trending tokens, then '
+      + 'screens whatever it finds.</div>';
 
   const cut = (f.rejected || []).length
     ? '<div class="k dim" style="margin:14px 0 8px">Rejected, and why'
