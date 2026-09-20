@@ -228,7 +228,8 @@ PAGE = r"""<!doctype html>
   .field input[type=text], .field input[type=number] {
       width:100%; font:inherit; padding:5px 7px; border-radius:6px;
       border:1px solid var(--line); background:var(--bg); color:var(--text); }
-  .field .help { font-size:11px; color:var(--dim); margin-top:5px; line-height:1.45; }
+  .field .help, .help { font-size:11px; color:var(--dim); margin-top:5px; line-height:1.5; }
+  .help b { color:var(--text); font-weight:600; }
   .field .off { color:var(--warn); }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .empty { color:var(--dim); padding:14px; background:var(--card);
@@ -595,6 +596,14 @@ async function setMode(address, mode) {
 
 function targetForm() {
   return '<div class="card"><div class="k">Track another wallet</div>'
+    + '<div class="help" style="margin:6px 0 10px">'
+      + '<b>Label</b> is just a name for me - "Target 1", "the arbitrager", '
+      + 'whatever I will recognise on this screen in a month. It changes nothing. '
+      + '<b>Allocation</b> is the slice of the bankroll this wallet\'s signals may '
+      + 'hold at once: set $300 and its positions can never add up to more than '
+      + 'that, however many times it buys. 0 means no cap of its own, bounded only '
+      + 'by the global limits.'
+    + '</div>'
     + '<div class="row" style="margin-top:8px">'
     + '<input id="new-address" type="text" placeholder="Solana address" '
       + 'style="flex:2;min-width:240px;font:inherit;padding:6px 8px;border-radius:6px;'

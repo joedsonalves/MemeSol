@@ -55,9 +55,13 @@ FIELDS: tuple[Field, ...] = (
           "since, so wins raise the stake and losses lower it. Off = always "
           "measure against the starting figure."),
     Field("MAX_OPEN_POSITIONS", "Capital", "int", 6, "Max open positions",
-          "How many positions may be open at once. 0 = no limit."),
+          "How many positions may be open at once, across every target. "
+          "0 = no limit."),
     Field("MAX_DAILY_SPEND_USD", "Capital", "float", 300.0, "Daily spend cap",
-          "Checked locally before any call goes out. 0 = no cap.", "$"),
+          "A hard brake: the most I may spend opening positions in any rolling "
+          "24 hours. It counts what was spent, not what is still held, so "
+          "taking profit does not hand the money back. Checked here, before "
+          "any call goes out - never left to GMGN to enforce. 0 = no cap.", "$"),
 
     # --- entry -----------------------------------------------------------
     Field("MAX_SIGNAL_AGE_SEC", "Entry", "int", 120, "Max signal age",
