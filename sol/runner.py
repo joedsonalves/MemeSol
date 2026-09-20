@@ -216,9 +216,14 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
     active = wallets.active_targets(conn)
     every = pace(s, len(active))
     if every.get("fitted") and not _paced.get("warned"):
-        log(f"  ~ {len(active)} targets: stretching the poll intervals "
-            f"{every['stretch']:.1f}x to fit {int(s.max_calls_per_hour)} calls/hour "
-            f"(activity every {every['activity']:.0f}s)")
+        # Name the read that was actually stretched. With the chain watching,
+        # activity does not go through GMGN at all, and saying "activity every
+        # 37s" would describe a call that is no longer being made.
+        slowed = (f"holdings every {every['holdings']:.0f}s" if s.watch_chain
+                  else f"activity every {every['activity']:.0f}s")
+        log(f"  ~ {len(active)} targets: stretching the GMGN reads "
+            f"{every['stretch']:.1f}x to fit {int(s.max_calls_per_hour)} "
+            f"calls/hour ({slowed})")
         _paced["warned"] = True
 
     # Profitability is one batched call for every target, so it is decided
