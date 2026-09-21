@@ -14,10 +14,13 @@ stop-loss, a time-stop, and a sell button that always wins.
 Bankroll is **$1,000**. Live trading is **off by default** — read
 [[rules/The line that changes when the money is real]] before turning it on.
 
-## Current state (2026-09-20)
+> Resuming a session? Start at **[[strategy/State of play]]**.
+
+## Current state (2026-09-21)
 
 - **Phases 0 and 1 are done.** The bot reads its target, the dashboard shows
-  everything, the exit engine is written and covered by 33 tests.
+  everything, and there are **104 tests across 57 merged pull requests** —
+  exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
 - First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
   +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why
   the time-stop ships off. See
@@ -40,12 +43,24 @@ decide everything: how many seconds behind the target I fill, and how far my
 entry price is from its own. The ticket size stays a placeholder until those
 numbers exist.
 
+## Strategy
+
+- [[strategy/State of play]] — how it runs, the numbers, why nothing has traded
+- [[strategy/Hunting the big shot, not the blended average]] — what he is
+  actually looking for, and why average ROI finds the wrong wallet
+
 ## Map
 
 - `decisions/` — what was decided, and the alternative that was refused
 - `rules/` — the few rules that govern everything
 - `traps/` — mistakes that already happened; each one cost something
+- `strategy/` — what this is for, and where it stands
 - `sessions/` — what a working session changed, newest last
+
+**Its sibling `Memetic` has its own vault** at
+`...\Memetic\Memetic\Memetic-Vault`. Findings about *what to buy and when to
+sell* do not transfer between them — see
+[[traps/Advice from the sibling project does not transfer]].
 
 ## Decisions
 
@@ -58,6 +73,7 @@ numbers exist.
 
 - [[rules/Zero means the rule is off]]
 - [[rules/The line that changes when the money is real]]
+- [[rules/What the two dashboards are]]
 
 ## Traps
 
@@ -66,3 +82,4 @@ numbers exist.
 - [[traps/The payload spells event types differently from the docs]]
 - [[traps/A half-sold position shrinks the day's spending]]
 - [[traps/The heartbeat error that would not go away]]
+- [[traps/Advice from the sibling project does not transfer]]
