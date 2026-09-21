@@ -36,15 +36,40 @@ _last: dict[tuple[str, str], float] = {}
 _paced: dict[str, Any] = {}
 
 
-def log(message: str) -> None:
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    line = f"{stamp}  {message}"
-    print(line, flush=True)
+#: This console encodes in cp1252 and memecoin symbols do not fit in it.
+#: Reconfiguring is the real fix; `log` stays defensive regardless.
+for _stream in (sys.stdout, sys.stderr):
     try:
-        with config.LOG_PATH.open("a", encoding="utf-8") as handle:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+
+def log(message: str) -> None:
+    """Write a line, and never be the reason anything stops.
+
+    Memecoin symbols are full of emoji and CJK; this console encodes in
+    cp1252. Printing one raised `UnicodeEncodeError`, the cycle's
+    `except Exception` caught it, and the handler then called *this function*
+    to report it - raising the same error again, outside any guard, killing
+    the process. The safety net was the failure.
+
+    So stdout is reconfigured to UTF-8 where that is possible, every write is
+    guarded, and an unprintable line is degraded rather than dropped. A logger
+    that can take down a trading bot is worse than no logger.
+    """
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "replace").decode("ascii"), flush=True)
+    except Exception:
+        pass
+    try:
+        with config.LOG_PATH.open("a", encoding="utf-8", errors="replace") as handle:
             handle.write(line + "\n")
     except OSError:
-        pass        # logging must never be the reason a cycle dies
+        pass
 
 
 def price_positions(conn: sqlite3.Connection) -> int:
@@ -333,9 +358,19 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             log("stopped")
             return 0
-        except Exception as exc:                    # never die quietly
-            log(f"! unexpected: {exc!r}")
-            store.beat(conn, repr(exc))
+        except Exception as exc:
+            # Reporting a failure must not be able to cause one. This handler
+            # is the last thing standing between an odd exception and a dead
+            # bot, and it killed the process once by raising while describing
+            # what went wrong.
+            try:
+                log(f"! unexpected: {exc!r}")
+            except Exception:
+                pass
+            try:
+                store.beat(conn, repr(exc))
+            except Exception:
+                pass
         wait = gmgn.cooldown_remaining() or settings.load(conn).price_poll_sec
         time.sleep(max(1, wait))
 
