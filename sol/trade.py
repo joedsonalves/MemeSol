@@ -248,12 +248,18 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
 
 
 def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
-         percent: int = 100, price: float | None = None) -> dict | None:
+         percent: int = 100, price: float | None = None,
+         fraction: float | None = None) -> dict | None:
     """Sell a position, whole or in part. The manual button lands here too.
 
     `percent` is a share of what is currently held, which is what the dashboard
     buttons mean and what GMGN's `--percent` does. It is only ever used on a
     token, never on SOL.
+
+    `fraction` is the exact share a copied sell asks for. The percentage rounds
+    it - a target selling 2.4% became a 2% sell, a sixth too little, and every
+    partial sell after it compounded the drift. Paper sells the exact share;
+    live still has to round, because the swap takes whole percentages.
     """
     position = positions.get(conn, position_id)
     if not position or position["state"] == "closed":
@@ -269,9 +275,13 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
     if not current:
         raise TradingRefused("no price to sell at")
 
-    qty_sold = position["qty"] * percent / 100
+    paper = position["paper"] or not live_allowed(s)[0]
+    share = percent / 100
+    if paper and fraction is not None:
+        share = max(0.0, min(1.0, float(fraction)))
+    qty_sold = position["qty"] * share
 
-    if position["paper"] or not live_allowed(s)[0]:
+    if paper:
         worth = current * qty_sold
         fill = _slipped(current, impact_pct(worth, _liquidity(position["token_address"]), s),
                         buying=False)
