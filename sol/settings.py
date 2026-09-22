@@ -217,6 +217,13 @@ FIELDS: tuple[Field, ...] = (
           "How often open positions are re-priced. An exit that is late costs "
           "more than a trigger that is late. One free Jupiter call prices up "
           "to fifty positions, so this costs no GMGN calls at all.", "s"),
+    Field("FEE_PCT", "Execution", "float", 1.0, "Fee per swap",
+          "What one swap costs beyond the price: GMGN's service fee, the "
+          "priority fee and the anti-MEV tip, as a share of the swap. Charged "
+          "on every paper buy and every paper sell, and shown as Fees paid. "
+          "A live trade records what its order report says instead. At a $50 "
+          "ticket friction does not scale down, which is why this is never "
+          "0 by default.", "%"),
     Field("PRIORITY_FEE", "Execution", "float", 0.0, "Priority fee",
           "Extra SOL paid for inclusion. 0 = let GMGN decide.", "SOL"),
 )

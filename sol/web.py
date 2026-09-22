@@ -492,6 +492,7 @@ function renderCapital() {
     ['Open value', usd(c.open_value), ''],
     ['Unrealized', '<span class="' + sign(c.unrealized) + '">' + usd(c.unrealized) + '</span>', ''],
     ['Realized', '<span class="' + sign(c.realized_total) + '">' + usd(c.realized_total) + '</span>', ''],
+    ['Fees paid', usd(c.fees_total || 0), '<div class="dim" style="font-size:11px">already inside the P&amp;L</div>'],
     ['Spent 24h', usd(c.spent_24h), ''],
     ['Open', c.open_count, ''],
   ].map(([k, v, extra]) =>
@@ -581,6 +582,7 @@ function renderPositions() {
       + '<td>' + usd(p.value_usd) + '</td>'
       + '<td class="' + sign(p.pnl_usd) + '">' + usd(p.pnl_usd) + '</td>'
       + '<td class="' + sign(p.pnl_pct) + '">' + pct(p.pnl_pct) + '</td>'
+      + '<td class="dim">' + usd(p.fees_usd || 0) + '</td>'
       + '<td class="dim">' + ago(p.opened_at) + '<div class="dim">'
         + (p.source_address ? 'from ' + short(p.source_address) : '') + '</div></td>'
       + '<td class="row">'
@@ -591,7 +593,7 @@ function renderPositions() {
       + '</td></tr>';
   }).join("");
   $("positions").innerHTML = '<div class="scroll"><table><thead><tr>'
-    + ['Token', 'Qty', 'Entry', 'Now', 'Cost', 'Value', 'P&L', 'P&L %', 'Age', '']
+    + ['Token', 'Qty', 'Entry', 'Now', 'Cost', 'Value', 'P&L', 'P&L %', 'Fees', 'Age', '']
         .map(h => '<th>' + h + '</th>').join("")
     + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
@@ -1255,13 +1257,14 @@ function renderSkips() {
 function renderClosed() {
   $("closed").innerHTML = S.closed.length
     ? '<div class="scroll"><table><thead><tr>'
-      + ['Token', 'Reason', 'Cost', 'Proceeds', 'P&L', 'Held', 'Closed']
+      + ['Token', 'Reason', 'Cost', 'Proceeds', 'Fees', 'P&L', 'Held', 'Closed']
           .map(h => '<th>' + h + '</th>').join("")
       + '</tr></thead><tbody>' + S.closed.map(p => '<tr>'
         + '<td>' + esc(p.symbol || short(p.token_address)) + (p.paper ? '<span class="tag">paper</span>' : '') + '</td>'
         + '<td>' + esc(p.exit_reason) + '</td>'
         + '<td>' + usd(p.initial_cost_usd || 0) + '</td>'
         + '<td>' + usd(p.proceeds_usd) + '</td>'
+        + '<td class="dim">' + usd(p.fees_usd || 0) + '</td>'
         + '<td class="' + sign(p.realized_pnl) + '">' + usd(p.realized_pnl) + '</td>'
         + '<td class="dim">' + (p.closed_at && p.opened_at
             ? Math.round((p.closed_at - p.opened_at) / 60) + 'm' : '-') + '</td>'

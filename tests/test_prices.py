@@ -117,8 +117,9 @@ def test_a_paper_entry_is_priced_by_the_feed_that_prices_its_exits(monkeypatch, 
     trigger = Trigger(address="T", tx_hash="tx", token_address=TOKEN,
                       symbol="avatar", target_price=1.9, target_cost_usd=300,
                       signal_at=store.now(), ticket_usd=50, mode="proportional")
-    pid = trade.buy(conn, trigger, make_settings(slippage_pct=0))
-    assert positions.get(conn, pid)["entry_price"] == pytest.approx(2.0)
+    pid = trade.buy(conn, trigger, make_settings())
+    # Jupiter's price, moved only by the ticket's own impact on a $20k pool.
+    assert positions.get(conn, pid)["entry_price"] == pytest.approx(2.0 * 1.005)
 
 
 def test_a_token_the_feed_cannot_price_is_not_entered(monkeypatch, conn):
