@@ -26,6 +26,10 @@ from typing import Any
 from . import gmgn, store
 
 PERIODS = ("1d", "7d", "30d")
+
+#: What `chain.record` writes in the `launchpad` column: this row was read off
+#: the chain, and its balances are facts rather than reconstructions.
+CHAIN_SOURCE = "chain"
 TRADE_KINDS = ("buy", "sell")
 TRANSFER_KINDS = ("transferIn", "transferOut")
 
@@ -270,6 +274,15 @@ def backfill_balances(conn: sqlite3.Connection, address: str, limit: int = 200) 
     balance already includes the transactions being walked. Reading activity
     first (a trigger is worth seconds) and reconstructing afterwards keeps both
     properties.
+
+    **Rows read off the chain are never touched.** Their balances came out of
+    the transaction itself and are exact; a walk backwards from GMGN's balance
+    is a guess, and it guesses wrong whenever a transfer moved tokens - the
+    chain feed does not carry transfers, so the walk cannot see them. It was
+    overwriting chain rows anyway: a 34.7% scale-in became 7.2%, a 19.2% one
+    became 13.4%. Those rows are skipped, and a chain row in a token's history
+    also ends the walk there, because every older row's reconstruction would
+    have to step across it.
     """
     balances = _current_balances(conn, address)
     if not balances:
@@ -279,11 +292,16 @@ def backfill_balances(conn: sqlite3.Connection, address: str, limit: int = 200) 
         events = store.rows(
             conn,
             "SELECT tx_hash, event_type, token_address, token_amount, "
-            "balance_before, balance_after, fraction FROM target_activity "
+            "balance_before, balance_after, fraction, launchpad FROM target_activity "
             "WHERE address = ? AND token_address = ? "
             "ORDER BY timestamp DESC LIMIT ?",
             (address, token_address, limit),
         )
+        # Only the GMGN rows newer than the newest chain row can be walked.
+        chain_at = next((i for i, e in enumerate(events)
+                         if e["launchpad"] == CHAIN_SOURCE), None)
+        if chain_at is not None:
+            events = events[:chain_at]
         if not events:
             continue
         previous = [(e["balance_before"], e["balance_after"], e["fraction"]) for e in events]
