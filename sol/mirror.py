@@ -27,7 +27,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import gmgn, mimic, positions, sizing, store, wallets
+from . import gmgn, mimic, positions, prices, sizing, store, wallets
 from .errors import MemeSolError, RateLimited
 
 
@@ -129,18 +129,49 @@ def unhandled(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
         "ORDER BY a.timestamp ASC LIMIT ?", (limit,))
 
 
+def _number(value: Any) -> float | None:
+    try:
+        return float(value) if value not in (None, "", "null") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def safety_verdict(token_address: str, s: Any) -> tuple[bool, str, str]:
     """The thin floor before buying. Unknown is never a pass.
 
     Deliberately small: the target wallet is the filter (ADR 001). This exists
-    because a good wallet can be sniped or tricked too, and the two fields it
-    reads ship inline with data I am already fetching.
+    because a good wallet can be sniped or tricked too.
 
-    Returns the token's symbol as well. The chain gives a mint and no name, so
-    every position copied from a chain read opened with an empty symbol and
-    the dashboard showed "AtcY...pump" - while the symbol sat in this very
-    response, read and thrown away.
+    **Two sources, the free one first.** Jupiter answers what is public fact:
+    the token's name, its liquidity - the same number the paper fill is
+    modelled on - and whether its creator kept the authority to freeze
+    holders' accounts, which is the plain Solana trap: the buy goes through
+    and the sell never can. Only a token that clears those reaches GMGN, for
+    the two verdicts GMGN alone has: its honeypot flag and its rug ratio.
+    Jupiter not knowing a token is not a pass - GMGN then decides everything,
+    as it did before.
+
+    Returns the token's symbol as well, because the chain gives a mint and no
+    name.
     """
+    symbol = ""
+    liquidity: float | None = None
+    try:
+        known = prices.token(token_address)
+    except MemeSolError:
+        known = None
+    if known:
+        symbol = str(known.get("symbol") or "")[:40]
+        audit = known.get("audit") or {}
+        if audit.get("freezeAuthorityDisabled") is False:
+            return (False, "its creator can still freeze holders' accounts - "
+                           "a buy I might never be able to sell", symbol)
+        liquidity = _number(known.get("liquidity"))
+        if s.min_liquidity_usd and liquidity is not None \
+                and liquidity < s.min_liquidity_usd:
+            return (False, f"liquidity ${liquidity:,.0f} < "
+                           f"${s.min_liquidity_usd:,.0f}", symbol)
+
     try:
         info = gmgn.token_info(token_address)
     except RateLimited:
@@ -149,26 +180,27 @@ def safety_verdict(token_address: str, s: Any) -> tuple[bool, str, str]:
         # of calls. The caller leaves it for the next cycle instead.
         raise
     except MemeSolError as exc:
-        return False, f"could not read the token: {exc}", ""
+        return False, f"could not read the token: {exc}", symbol
 
-    symbol = str(info.get("symbol") or "")[:40]
+    symbol = symbol or str(info.get("symbol") or "")[:40]
 
     honeypot = info.get("is_honeypot")
     if honeypot in (True, 1, "1", "true"):
         return False, "honeypot", symbol
 
-    if s.min_liquidity_usd:
-        liquidity = info.get("liquidity")
-        if liquidity in (None, "", "null"):
+    if s.min_liquidity_usd and liquidity is None:
+        # Jupiter did not know it, so GMGN's number is the only one there is.
+        liquidity = _number(info.get("liquidity"))
+        if liquidity is None:
             return False, "liquidity unknown", symbol
-        if float(liquidity) < s.min_liquidity_usd:
-            return (False, f"liquidity ${float(liquidity):,.0f} < "
+        if liquidity < s.min_liquidity_usd:
+            return (False, f"liquidity ${liquidity:,.0f} < "
                            f"${s.min_liquidity_usd:,.0f}", symbol)
 
     if s.max_rug_ratio:
-        rug = info.get("rug_ratio")
-        if rug not in (None, "", "null") and float(rug) > s.max_rug_ratio:
-            return False, f"rug ratio {float(rug):.2f} > {s.max_rug_ratio:g}", symbol
+        rug = _number(info.get("rug_ratio"))
+        if rug is not None and rug > s.max_rug_ratio:
+            return False, f"rug ratio {rug:.2f} > {s.max_rug_ratio:g}", symbol
 
     return True, "ok", symbol
 
