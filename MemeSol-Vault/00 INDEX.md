@@ -18,8 +18,9 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
 
 ## Current state (2026-09-22)
 
-- **Three targets**: Target 1, Found 3idd, Found BJu6. Four more were one
-  operator and were removed — see
+- **Seven targets**: Target 1, Found 3idd, and five chosen on 2026-09-22 —
+  ECnH, DZ8T, CAcP, mDR9, Hpo7. See [[measurements/Choosing five more targets]].
+  Four clones and BJu6 (uncopyable $5 tranches) were removed — see
   [[sessions/2026-09-22 - Seven targets become three]].
 - **The chain reader now sees all three.** Two of them sign version 1
   transactions and were invisible for two days — see
@@ -27,7 +28,7 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
   come from Jupiter; GMGN is kept for judgement
   ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
 - **Phases 0 and 1 are done.** The bot reads its targets, the dashboard shows
-  everything, and there are **183 tests across 83 merged pull requests** —
+  everything, and there are **186 tests across 85 merged pull requests** —
   exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
 - First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
   +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why
@@ -69,6 +70,12 @@ numbers exist.
 `...\Memetic\Memetic\Memetic-Vault`. Findings about *what to buy and when to
 sell* do not transfer between them — see
 [[traps/Advice from the sibling project does not transfer]].
+
+## Measurements
+
+- [[measurements/What the EMBER transfers actually are]]
+- [[measurements/Choosing five more targets]] — the rule for picking a target,
+  and the table it was applied to
 
 ## Decisions
 
