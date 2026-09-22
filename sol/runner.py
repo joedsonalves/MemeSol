@@ -289,34 +289,76 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
     return read
 
 
+def _price(conn: sqlite3.Connection) -> list[str]:
+    price_positions(conn)
+    return []
+
+
+def _find(conn: sqlite3.Connection, s: Any) -> list[str]:
+    found = find.tick(conn, s)
+    if not (found.get("screened") or found.get("mined")):
+        return []
+    return [f"screened {found['screened']}, {found['shortlisted']} shortlisted, "
+            f"mined {found['mined']} token(s) for {found['found']} wallets"]
+
+
+def _report_limit(reason: str) -> None:
+    """Say that GMGN is refusing, once a minute rather than once a cycle.
+
+    It used to print "rate limited, waiting 0s" every eight seconds - 4,399
+    lines in one log - and the 0 was true: the refusal was the local hourly
+    ceiling, which has no cooldown to wait out. The line now says which it is.
+    """
+    now = time.time()
+    if reason == _paced.get("limit_reason") and now - _paced.get("limit_at", 0) < 60:
+        return
+    _paced["limit_reason"], _paced["limit_at"] = reason, now
+    wait = gmgn.cooldown_remaining()
+    log(f"  ~ GMGN refused ({reason[:120]})"
+        + (f" - cooling down {wait}s" if wait else "")
+        + "; the chain watch and the exit engine carry on")
+
+
 def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
+    """One pass, every stage guarded on its own.
+
+    It was one `try` around everything, so the first refusal ended the cycle.
+    Pricing runs first and is the heaviest GMGN user, so once the hourly
+    ceiling filled, every cycle died on its first call - and the chain watch,
+    which is free, and the exit engine, which needs no call at all, never ran.
+    For most of an hour at a time the bot saw nothing its targets did. That is
+    how six targets went two days without a single trade recorded.
+
+    Now a stage that GMGN refuses is skipped and the next one runs. The order
+    is unchanged: most perishable first.
+    """
     s = settings.load(conn)
-    error = ""
-    try:
-        price_positions(conn)
-        if s.watch_chain:
-            for line in watch_chain(conn, s):
-                log(f"  chain {line}")
-        for line in run_exits(conn, s):
-            log(f"  exit  {line}")
-        for line in run_triggers(conn, s):
-            log(f"  copy  {line}")
-        for line in poll_targets(conn, s, force=force_poll):
-            log(f"  read  {line}")
+    errors: list[str] = []
+    limited = ""
+
+    stages = [
+        ("price", lambda: _price(conn)),
+        ("chain", lambda: watch_chain(conn, s) if s.watch_chain else []),
+        ("exit ", lambda: run_exits(conn, s)),
+        ("copy ", lambda: run_triggers(conn, s)),
+        ("read ", lambda: poll_targets(conn, s, force=force_poll)),
         # Last, and on a small allowance: finding a new wallet to copy is
         # never more urgent than copying a trade from the one I have.
-        found = find.tick(conn, s)
-        if found.get("screened") or found.get("mined"):
-            log(f"  find  screened {found['screened']}, "
-                f"{found['shortlisted']} shortlisted, mined {found['mined']} "
-                f"token(s) for {found['found']} wallets")
-    except RateLimited as exc:
-        error = str(exc)
-        log(f"  ~ rate limited, waiting {gmgn.cooldown_remaining()}s")
-    except MemeSolError as exc:
-        error = str(exc)
-        log(f"  ! {exc}")
-    store.beat(conn, error)
+        ("find ", lambda: _find(conn, s)),
+    ]
+    for tag, stage in stages:
+        try:
+            for line in stage():
+                log(f"  {tag} {line}")
+        except RateLimited as exc:
+            limited = limited or str(exc)
+        except MemeSolError as exc:
+            errors.append(str(exc))
+            log(f"  ! {exc}")
+
+    if limited:
+        _report_limit(limited)
+    store.beat(conn, "; ".join(errors) or limited)
 
 
 def main(argv: list[str] | None = None) -> int:
