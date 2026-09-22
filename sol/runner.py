@@ -212,10 +212,14 @@ def _report_stuck(address: str, name: str, why: str) -> None:
     """
     now = time.time()
     key = ("stuck", address)
-    last_why, last_at = _paced.get(key, ("", 0.0))
-    if why == last_why and now - last_at < 300:
+    # Keyed on where it stopped, not on the wording: the public node says 429
+    # two ways, as an HTTP status and inside a 200, and alternating between
+    # them logged the same stop four times a minute.
+    where = why.split(":", 1)[0]
+    last_where, last_at = _paced.get(key, ("", 0.0))
+    if where == last_where and now - last_at < 300:
         return
-    _paced[key] = (why, now)
+    _paced[key] = (where, now)
     log(f"  ! chain read for {name} {why}")
 
 
