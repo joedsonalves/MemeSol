@@ -108,6 +108,15 @@ FIELDS: tuple[Field, ...] = (
     Field("STOPLOSS_PCT", "Exit", "float", 35.0, "Stop-loss",
           "Sell at this unrealized loss, as a percentage of entry cost. "
           "0 = off.", "%"),
+    Field("BIG_BAG_EXIT_PCT", "Exit", "float", 5.0, "All out when its bag is big",
+          "When what the target still holds in a token is worth more than "
+          "this share of the token's liquidity, its FIRST sell closes my whole "
+          "position - even if it sells only 10%. A bag that size moves the "
+          "price on its own: Found 3idd holds about $1,460 of avatar against "
+          "$17,400 of liquidity, so its sell alone drops the price around 17%, "
+          "and a copy that follows it sells into that drop. Applies to "
+          "proportional and follow_exit, the modes that copy its sells. "
+          "0 = off.", "%"),
     Field("TIMESTOP_MIN", "Exit", "float", 0.0, "Time-stop",
           "Sell after this many minutes regardless of price. 0 = off.", "min"),
 

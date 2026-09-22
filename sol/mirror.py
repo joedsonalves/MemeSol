@@ -265,7 +265,14 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
                 # newest_buy copies the entry and then thinks for itself.
                 _mark_handled(conn, event)
                 continue
-            order, why = mimic.sell_order(conn, event, mine, mode)
+            liquidity = mine.get("last_liquidity") or None
+            if not liquidity and s.big_bag_exit_pct and mode in mimic.FOLLOWS_SELLS:
+                try:
+                    liquidity = prices.quote(event["token_address"]).liquidity
+                except MemeSolError:
+                    liquidity = None      # cannot judge; copied the ordinary way
+            order, why = mimic.sell_order(conn, event, mine, mode, liquidity=liquidity,
+                                          big_bag_pct=float(s.big_bag_exit_pct or 0))
             if order:
                 sells.append(order)
                 _mark_handled(conn, event)

@@ -166,3 +166,85 @@ def test_the_envelope_accounts_for_what_is_deployed(conn):
     assert envelope["total"] == 100
     assert envelope["idle"] == 30
     assert envelope["deployed"] == 70
+
+
+# --- a big bag leaves first ----------------------------------------------------
+
+def big_sell(conn, *, held, price, fraction=0.10, tx="big1"):
+    store.insert(conn, "target_activity", {
+        "tx_hash": tx, "address": TARGET, "event_type": "sell",
+        "token_address": TOKEN, "symbol": "avatar", "token_amount": held * fraction,
+        "cost_usd": held * fraction * price, "price_usd": price,
+        "timestamp": store.now() - 5, "seen_at": store.now(),
+        "balance_before": held, "balance_after": held * (1 - fraction),
+        "fraction": fraction,
+    })
+
+
+def with_liquidity(conn, pid, liquidity, price=0.05):
+    positions.set_price(conn, pid, price, liquidity)
+
+
+def test_the_avatar_case_a_ten_percent_sell_takes_me_all_the_way_out(conn):
+    # Found 3idd held 10.3M avatar at 0.0001418 - about $1,460 - against
+    # $17,400 of liquidity: 8.4%. Its sell alone moves the price ~17%.
+    set_mode(conn, "proportional")
+    pid = hold(conn)
+    with_liquidity(conn, pid, 17_415.0)
+    big_sell(conn, held=10_305_988.0, price=0.00014184, fraction=0.10)
+    plan = mirror.plan(conn, make_settings(big_bag_exit_pct=5))
+    assert len(plan.sells) == 1
+    order = plan.sells[0]
+    assert (order.percent, order.fraction, order.reason) == (100, 1.0, "target_bag_too_big")
+    assert "8.4%" in order.detail
+
+
+def test_a_small_bag_is_still_followed_fraction_for_fraction(conn):
+    set_mode(conn, "proportional")
+    pid = hold(conn)
+    with_liquidity(conn, pid, 500_000.0)
+    big_sell(conn, held=10_305_988.0, price=0.00014184, fraction=0.10)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=5)).sells[0]
+    assert (order.percent, order.fraction) == (10, 0.10)
+
+
+def test_zero_switches_the_rule_off(conn):
+    set_mode(conn, "proportional")
+    pid = hold(conn)
+    with_liquidity(conn, pid, 17_415.0)
+    big_sell(conn, held=10_305_988.0, price=0.00014184, fraction=0.10)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=0)).sells[0]
+    assert order.percent == 10
+
+
+def test_follow_exit_also_leaves_on_the_first_sell_of_a_big_bag(conn):
+    # follow_exit would otherwise ignore a 10% trim entirely.
+    set_mode(conn, "follow_exit")
+    pid = hold(conn)
+    with_liquidity(conn, pid, 17_415.0)
+    big_sell(conn, held=10_305_988.0, price=0.00014184, fraction=0.10)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=5)).sells[0]
+    assert order.percent == 100
+
+
+def test_newest_buy_leaves_the_exits_to_me(conn):
+    set_mode(conn, "newest_buy")
+    pid = hold(conn)
+    with_liquidity(conn, pid, 17_415.0)
+    big_sell(conn, held=10_305_988.0, price=0.00014184, fraction=0.10)
+    assert mirror.plan(conn, make_settings(big_bag_exit_pct=5)).sells == []
+
+
+def test_unknown_liquidity_is_copied_the_ordinary_way(conn):
+    set_mode(conn, "proportional")
+    hold(conn)                      # never priced with a liquidity
+    big_sell(conn, held=10_305_988.0, price=0.00014184, fraction=0.10)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=5)).sells[0]
+    assert order.percent == 10
+
+
+def test_the_share_is_the_bag_before_the_sell_over_the_liquidity():
+    share = mimic.bag_share({"balance_before": 1000.0, "price_usd": 2.0},
+                            {"last_price": 1.0}, 40_000.0)
+    assert share == pytest.approx(0.05)
+    assert mimic.bag_share({"balance_before": None, "price_usd": 2.0}, {}, 40_000) is None

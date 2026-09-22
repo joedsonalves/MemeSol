@@ -129,3 +129,24 @@ def test_a_token_the_feed_cannot_price_is_not_entered(monkeypatch, conn):
                       signal_at=store.now(), ticket_usd=50, mode="proportional")
     assert trade.buy(conn, trigger, make_settings()) is None
     assert store.row(conn, "SELECT reason FROM skips")["reason"] == "no_price"
+
+
+def test_the_liquidity_is_kept_with_the_price(monkeypatch, conn):
+    # The big-bag rule needs it, and it arrives in the same answer for free.
+    pid = open_one(conn)
+    feed(monkeypatch, [{TOKEN: 1.1}])
+    runner.price_positions(conn, make_settings())
+    assert positions.get(conn, pid)["last_liquidity"] == 20000
+
+
+def test_the_dashboard_measures_the_targets_bag_against_the_liquidity(conn):
+    from sol import web
+    pid = positions.open_position(conn, token_address=TOKEN, symbol="avatar", qty=1,
+                                  entry_price=1, entry_cost_usd=1, source_address="T3idd")
+    positions.set_price(conn, pid, 0.00014184, 17_415.0)
+    store.insert(conn, "target_activity", {
+        "tx_hash": "b1", "address": "T3idd", "event_type": "buy", "token_address": TOKEN,
+        "token_amount": 10_305_988.0, "timestamp": 1, "seen_at": 1,
+        "balance_before": 0.0, "balance_after": 10_305_988.0})
+    row = positions.mark(conn, positions.get(conn, pid))
+    assert web.target_bag_pct(conn, row) == pytest.approx(8.39, abs=0.01)

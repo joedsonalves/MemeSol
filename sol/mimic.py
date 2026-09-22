@@ -109,9 +109,48 @@ def debit(conn: sqlite3.Connection, position_id: int, usd: float) -> None:
                  "id = ?", (position_id,))
 
 
+#: The modes that copy the target's sells, and so the only ones the big-bag
+#: rule can act in. newest_buy leaves the exits to me entirely.
+FOLLOWS_SELLS = ("proportional", "follow_exit")
+
+
+def bag_share(event: dict, position: dict, liquidity: float | None) -> float | None:
+    """What the target held before this sell, as a share of the pool's liquidity.
+
+    None when any of the three numbers is unknown - the rule then cannot
+    judge, and the sell is copied the ordinary way.
+    """
+    held = event.get("balance_before")
+    price = event.get("price_usd") or position.get("last_price") or 0.0
+    if held is None or held <= 0 or price <= 0 or not liquidity or liquidity <= 0:
+        return None
+    return float(held) * float(price) / float(liquidity)
+
+
 def sell_order(conn: sqlite3.Connection, event: dict, position: dict,
-               mode: str) -> tuple[SellOrder | None, str]:
-    """What to sell because the target sold. Returns (order, refusal reason)."""
+               mode: str, liquidity: float | None = None,
+               big_bag_pct: float = 0.0) -> tuple[SellOrder | None, str]:
+    """What to sell because the target sold. Returns (order, refusal reason).
+
+    **A big bag leaves first.** When the target's holding is worth more than
+    `big_bag_pct` of the pool's liquidity, its first sell closes my whole
+    position, whatever fraction it sold. Copying 10% of a sell that is itself
+    moving the price 17% means selling the next 90% into the drop it made -
+    and the copy always lands after the target's own transaction.
+    """
+    if big_bag_pct and mode in FOLLOWS_SELLS:
+        share = bag_share(event, position, liquidity)
+        if share is not None and share * 100 > big_bag_pct:
+            sold = event.get("fraction")
+            bag_usd = share * float(liquidity)
+            return SellOrder(
+                position["id"], 100, "target_bag_too_big",
+                f"the target held ${bag_usd:,.0f} of "
+                f"{event.get('symbol') or 'the token'}, {share * 100:.1f}% of its "
+                f"${float(liquidity):,.0f} liquidity, and sold "
+                f"{(sold or 0) * 100:.0f}% - a bag that size moves the price on "
+                f"its own, so I leave on its first sell", event["tx_hash"], 1.0), ""
+
     fraction = event.get("fraction")
     if fraction is None:
         return None, "the target's balance could not be reconstructed"
