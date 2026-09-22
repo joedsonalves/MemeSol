@@ -36,8 +36,9 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **68** |
-| tests | **127 passing**, ~0.4s |
+| merged pull requests | **83** |
+| tests | **183 passing**, ~0.5s |
+| GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
 | targets | **3** — Target 1, Found 3idd, Found BJu6 |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |
 
@@ -66,7 +67,8 @@ wallets and were removed on 2026-09-22 — see
   big-shot profile: 1,364% ROI over 7d on a 29% win rate, best single token
   658x. Source of both paper positions.
 - **Found BJu6** `BJu6RL6n2zqVFqe76MV3gJCALGcBmZaSEE4YQtNPPeKe` — the
-  weakest of the three (36% ROI, 505 buys in 7d); the one to watch.
+  weakest of the three (36% ROI, 505 buys in 7d), and **not copyable**: it
+  buys in ~$5 tranches, so its first buy never clears the conviction floor.
 - **Target 1** below.
 
 `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` — +$89k realised over 7d, ~100%
@@ -78,9 +80,13 @@ transfers are EMBER fee-sharing
 
 ## What is built
 
-`config`, `store`, `settings` (26 fields), `budget`, `gmgn`, `wallets`,
-`tracker`, `mirror`, `mimic`, `positions`, `exits`, `trade`, `chain`, `find`,
-`verify`, `tags`, `review`, `sizing`, `runner`, `web`.
+`config`, `store`, `settings` (48 fields), `budget`, `gmgn`, `prices`,
+`wallets`, `tracker`, `mirror`, `mimic`, `positions`, `exits`, `trade`,
+`chain`, `find`, `verify`, `tags`, `review`, `sizing`, `runner`, `web`.
+
+`scripts/audit_copy.py` re-reads each target's chain history and says, trade
+by trade, whether the bot missed, copied, refused or ignored it. Run it after
+any change to `chain.py` - it is how two invisible targets were found.
 
 The FIND tab discovers wallets, `verify.py` audits one through the Claude CLI
 with the pink-purple gradient badge, `tags.py` holds the 35-tag glossary with
