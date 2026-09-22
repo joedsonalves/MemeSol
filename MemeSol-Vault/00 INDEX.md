@@ -16,10 +16,13 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
 
 > Resuming a session? Start at **[[strategy/State of play]]**.
 
-## Current state (2026-09-21)
+## Current state (2026-09-22)
 
-- **Phases 0 and 1 are done.** The bot reads its target, the dashboard shows
-  everything, and there are **104 tests across 57 merged pull requests** —
+- **Three targets**: Target 1, Found 3idd, Found BJu6. Four more were one
+  operator and were removed — see
+  [[sessions/2026-09-22 - Seven targets become three]].
+- **Phases 0 and 1 are done.** The bot reads its targets, the dashboard shows
+  everything, and there are **127 tests across 68 merged pull requests** —
   exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
 - First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
   +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why
@@ -83,3 +86,5 @@ sell* do not transfer between them — see
 - [[traps/A half-sold position shrinks the day's spending]]
 - [[traps/The heartbeat error that would not go away]]
 - [[traps/Advice from the sibling project does not transfer]]
+- [[traps/Four targets were one wallet]]
+- [[traps/A batch that answers for one]]
