@@ -72,10 +72,42 @@ def log(message: str) -> None:
         pass
 
 
-def price_positions(conn: sqlite3.Connection) -> int:
+#: Kept back from the hourly ceiling for what is neither polling nor pricing:
+#: the SOL price, the finder, a safety check before a buy, an audit by hand.
+RESERVE = 0.10
+
+
+def price_every(s: Any, open_count: int, targets: int) -> float:
+    """Seconds between pricing sweeps, so that pricing fits the hourly ceiling.
+
+    Pricing was once per cycle, one `token info` per open position, and a
+    cycle is eight seconds: two positions made 900 calls an hour against a
+    ceiling of 250. The ceiling filled in a quarter of an hour and everything
+    else waited for the next one. `PRICE_POLL_SEC` is still the fastest it
+    will go; it now also goes no faster than what polling leaves over.
+    """
+    base = float(s.price_poll_sec or 0)
+    ceiling = int(s.max_calls_per_hour or 0)
+    if not s.auto_pace or not ceiling or open_count <= 0:
+        return base
+    left = ceiling * (1 - RESERVE) - pace(s, targets)["budgeted"]
+    left = max(left, ceiling * 0.10)       # never starve the exits entirely
+    return max(base, open_count * 3600 / left)
+
+
+def price_positions(conn: sqlite3.Connection, s: Any = None,
+                    force: bool = False) -> int:
     """Re-price open positions. A price that cannot be read is left alone."""
+    open_ = positions.open_positions(conn)
+    if not open_:
+        return 0
+    if s is not None and not force:
+        every = price_every(s, len(open_), len(wallets.active_targets(conn)))
+        if time.time() - _last.get(("*", "price"), 0.0) < every:
+            return 0
+    _last[("*", "price")] = time.time()
     priced = 0
-    for position in positions.open_positions(conn):
+    for position in open_:
         try:
             positions.set_price(conn, position["id"], gmgn.price_of(position["token_address"]))
             priced += 1
@@ -289,8 +321,8 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
     return read
 
 
-def _price(conn: sqlite3.Connection) -> list[str]:
-    price_positions(conn)
+def _price(conn: sqlite3.Connection, s: Any, force: bool) -> list[str]:
+    price_positions(conn, s, force=force)
     return []
 
 
@@ -337,7 +369,7 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
     limited = ""
 
     stages = [
-        ("price", lambda: _price(conn)),
+        ("price", lambda: _price(conn, s, force_poll)),
         ("chain", lambda: watch_chain(conn, s) if s.watch_chain else []),
         ("exit ", lambda: run_exits(conn, s)),
         ("copy ", lambda: run_triggers(conn, s)),
