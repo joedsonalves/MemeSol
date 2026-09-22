@@ -66,3 +66,60 @@ def test_the_sol_floor_is_configurable():
     small = tx(before=0, after=10, sol_delta=-0.004)
     assert chain.parse_trade(small, WALLET) is None
     assert chain.parse_trade(small, WALLET, min_sol=0.001) is not None
+
+
+# --- the cursor ----------------------------------------------------------
+
+def _feed(monkeypatch, sigs, fail=()):
+    """Signatures newest first, as the RPC returns them; `fail` raise 429."""
+    from sol.errors import MemeSolError
+    read = []
+
+    def signatures(url, wallet, limit=20, until=""):
+        out = []
+        for s in sigs:
+            if s == until:
+                break
+            out.append({"signature": s, "err": None})
+        return out[:limit]
+
+    def transaction(url, signature):
+        read.append(signature)
+        if signature in fail:
+            raise MemeSolError("RPC getTransaction: HTTP 429")
+        t = tx(before=0, after=10, sol_delta=-0.5)
+        t["transaction"]["signatures"] = [signature]
+        return t
+
+    monkeypatch.setattr(chain, "signatures", signatures)
+    monkeypatch.setattr(chain, "transaction", transaction)
+    return read
+
+
+def test_a_clean_pass_moves_the_cursor_to_the_newest(monkeypatch):
+    _feed(monkeypatch, ["s3", "s2", "s1"])
+    trades, cursor = chain.new_trades("rpc", WALLET)
+    assert [t.signature for t in trades] == ["s1", "s2", "s3"]
+    assert cursor == "s3"
+
+
+def test_a_transaction_that_could_not_be_read_is_not_skipped(monkeypatch):
+    # The cursor jumped to the newest signature whatever happened, so a 429 on
+    # one transaction lost that trade for good.
+    _feed(monkeypatch, ["s3", "s2", "s1"], fail={"s2"})
+    trades, cursor = chain.new_trades("rpc", WALLET)
+    assert [t.signature for t in trades] == ["s1"]
+    assert cursor == "s1"
+
+    # The next pass, with the RPC recovered, picks up exactly what was missed.
+    _feed(monkeypatch, ["s3", "s2", "s1"])
+    trades, cursor = chain.new_trades("rpc", WALLET, since=cursor)
+    assert [t.signature for t in trades] == ["s2", "s3"]
+    assert cursor == "s3"
+
+
+def test_a_failure_on_the_oldest_leaves_the_cursor_where_it_was(monkeypatch):
+    _feed(monkeypatch, ["s3", "s2", "s1", "s0"], fail={"s1"})
+    trades, cursor = chain.new_trades("rpc", WALLET, since="s0")
+    assert trades == []
+    assert cursor == "s0"

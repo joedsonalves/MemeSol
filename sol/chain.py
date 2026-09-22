@@ -198,30 +198,36 @@ def new_trades(url: str, wallet: str, since: str = "",
 
     Bounded by `max_transactions` because a wallet that has been busy for an
     hour should not produce a hundred calls in one cycle - the newest ones are
-    the only ones still worth copying anyway, and the cursor moves regardless
-    so the backlog is never re-read.
+    the only ones still worth copying anyway, so anything older than that
+    window is deliberately left behind.
+
+    Inside the window, the cursor only moves past what was actually read. It
+    used to jump to the newest signature whatever happened, and a
+    `getTransaction` that failed was skipped with it - on the public endpoint
+    that is an HTTP 429, several times an hour, and each one was a trade of
+    the target's that I would never see. The window is now walked oldest
+    first and the walk stops at the first read that fails, leaving the cursor
+    just before it for the next pass.
     """
     rows = signatures(url, wallet, limit=max(max_transactions, 20), until=since)
     if not rows:
         return [], since
-    newest = rows[0].get("signature") or since
 
+    newest = since
     trades: list[Trade] = []
-    for row in rows[:max_transactions]:
-        if row.get("err"):
-            continue
+    for row in reversed(rows[:max_transactions]):
         signature = row.get("signature")
         if not signature:
             continue
-        try:
-            tx = transaction(url, signature)
-        except MemeSolError:
-            continue           # one unreadable transaction is not a cycle
-        if not tx:
-            continue
-        trade = parse_trade(tx, wallet, min_sol=min_sol)
-        if trade:
-            trades.append(trade)
+        if not row.get("err"):
+            try:
+                tx = transaction(url, signature)
+            except MemeSolError:
+                break          # not read, so not passed: the next pass retries it
+            trade = parse_trade(tx, wallet, min_sol=min_sol) if tx else None
+            if trade:
+                trades.append(trade)
+        newest = signature
     trades.sort(key=lambda t: t.timestamp)
     return trades, newest
 
