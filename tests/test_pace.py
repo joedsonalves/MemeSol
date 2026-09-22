@@ -99,3 +99,10 @@ def test_stats_filed_under_the_wrong_wallet_is_refused(monkeypatch):
     assert gmgn.stats(first)["wallet_address"] == first
     with pytest.raises(BadResponse):
         gmgn.stats("3idduYUkGUHjsm8EW2aESnHtvfqcTkHLCD1hi7r24i4V")
+
+
+def test_three_targets_leave_most_of_the_ceiling_free():
+    # Holdings every two minutes was 90 of the ~110 GMGN calls an hour left
+    # once prices moved to Jupiter, for a table nothing decides on.
+    s = make_settings(max_calls_per_hour=250)
+    assert calls_per_hour(runner.pace(s, 3), 3) <= 40
