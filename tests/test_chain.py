@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from sol import chain
+from sol.errors import MemeSolError
 
 WALLET = "83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN"
 MINT = "9oXA1VWKNiYDYa6VKHBFFBBvZdvuhw1b2eD5Aka7YrVt"
@@ -74,7 +75,6 @@ def test_the_sol_floor_is_configurable():
 
 def _feed(monkeypatch, sigs, fail=()):
     """Signatures newest first, as the RPC returns them; `fail` raise 429."""
-    from sol.errors import MemeSolError
     read = []
 
     def signatures(url, wallet, limit=20, until=""):
@@ -93,8 +93,17 @@ def _feed(monkeypatch, sigs, fail=()):
         t["transaction"]["signatures"] = [signature]
         return t
 
+    def transactions(url, sigs):
+        got = {}
+        for s in sigs:
+            try:
+                got[s] = transaction(url, s)
+            except MemeSolError as exc:
+                return got, str(exc)
+        return got, ""
+
     monkeypatch.setattr(chain, "signatures", signatures)
-    monkeypatch.setattr(chain, "transaction", transaction)
+    monkeypatch.setattr(chain, "transactions", transactions)
     return read
 
 
@@ -217,3 +226,56 @@ def test_the_fee_it_paid_is_kept():
     trade = chain.parse_trade(tx_legs({}, {MINT: 10.0}, native_delta=-0.5,
                                       fee_lamports=105000), WALLET)
     assert trade.fee_sol == pytest.approx(0.000105)
+
+
+
+# --- reading in batches ---------------------------------------------------------
+
+def _batch_answers(monkeypatch, answers):
+    """Stub the POST: `answers` is one list of items per POST, in order."""
+    posts = []
+
+    def post(url, payload, what, timeout=25):
+        posts.append(payload)
+        return answers[len(posts) - 1]
+
+    monkeypatch.setattr(chain, "_post", post)
+    return posts
+
+
+def test_five_transactions_travel_in_one_post(monkeypatch):
+    sigs = [f"s{i}" for i in range(7)]
+    posts = _batch_answers(monkeypatch, [
+        [{"id": i, "result": {"n": i}} for i in range(5)],
+        [{"id": i, "result": {"n": 5 + i}} for i in range(2)],
+    ])
+    read, why = chain.transactions("rpc", sigs)
+    assert len(posts) == 2 and len(posts[0]) == 5
+    assert list(read) == sigs and why == ""
+
+
+def test_a_throttled_item_inside_a_200_is_unread_not_empty(monkeypatch):
+    # The public node answers a throttled batch with HTTP 200 and a per-item
+    # 429. Reading that as "no transaction" drops a trade without a trace.
+    _batch_answers(monkeypatch, [[
+        {"id": 0, "result": {"n": 0}},
+        {"id": 1, "error": {"code": 429, "message": "Too many requests"}},
+        {"id": 2, "result": {"n": 2}},
+    ]])
+    read, why = chain.transactions("rpc", ["a", "b", "c"])
+    assert list(read) == ["a"]          # nothing after the gap either
+    assert "429" in why
+
+
+def test_a_transaction_the_node_does_not_have_is_an_answer(monkeypatch):
+    _batch_answers(monkeypatch, [[{"id": 0, "result": None}]])
+    read, why = chain.transactions("rpc", ["gone"])
+    assert read == {"gone": None} and why == ""
+
+
+def test_a_batch_that_fails_outright_reads_nothing(monkeypatch):
+    def post(url, payload, what, timeout=25):
+        raise MemeSolError("RPC getTransaction: HTTP 429")
+    monkeypatch.setattr(chain, "_post", post)
+    read, why = chain.transactions("rpc", ["a", "b"])
+    assert read == {} and "429" in why

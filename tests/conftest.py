@@ -20,4 +20,4 @@ def offline(monkeypatch):
     def refuse(*args, **kwargs):
         raise MemeSolError("offline: this test did not stub the network")
     monkeypatch.setattr(prices, "_get", refuse)
-    monkeypatch.setattr(chain, "_rpc", refuse)
+    monkeypatch.setattr(chain, "_post", refuse)

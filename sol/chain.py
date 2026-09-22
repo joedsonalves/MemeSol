@@ -111,18 +111,29 @@ class Trade:
         return self.sol_spent * (sol_price or 0.0) + abs(self.usd_delta)
 
 
-def _rpc(url: str, method: str, params: list, timeout: int = 25) -> Any:
-    body = json.dumps({"jsonrpc": "2.0", "id": 1,
-                       "method": method, "params": params}).encode()
+#: `getTransaction` calls sent in one POST. Measured by the sibling project on
+#: the public node against a wallet's signatures: a batch of 5 came back
+#: whole, a batch of 12 came back with 3 results and 9 per-item 429s.
+TX_BATCH = 5
+
+
+def _post(url: str, payload: Any, what: str, timeout: int = 25) -> Any:
+    """Send one JSON-RPC body - a call or a list of calls - and parse the answer."""
+    body = json.dumps(payload).encode()
     request = urllib.request.Request(
         url, data=body, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.load(response)
+            return json.load(response)
     except urllib.error.HTTPError as exc:
-        raise MemeSolError(f"RPC {method}: HTTP {exc.code}") from exc
+        raise MemeSolError(f"RPC {what}: HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise MemeSolError(f"RPC {method}: {type(exc).__name__}: {exc}") from exc
+        raise MemeSolError(f"RPC {what}: {type(exc).__name__}: {exc}") from exc
+
+
+def _rpc(url: str, method: str, params: list, timeout: int = 25) -> Any:
+    payload = _post(url, {"jsonrpc": "2.0", "id": 1, "method": method,
+                          "params": params}, method, timeout=timeout)
     if isinstance(payload, dict) and payload.get("error"):
         raise BadResponse(f"RPC {method}: {payload['error']}")
     return payload.get("result")
@@ -141,9 +152,49 @@ def signatures(url: str, wallet: str, limit: int = 20,
     return _rpc(url, "getSignaturesForAddress", [wallet, options]) or []
 
 
+def _tx_params(signature: str) -> list:
+    return [signature, {"encoding": "jsonParsed",
+                        "maxSupportedTransactionVersion": MAX_TX_VERSION}]
+
+
 def transaction(url: str, signature: str) -> dict | None:
-    return _rpc(url, "getTransaction", [signature, {
-        "encoding": "jsonParsed", "maxSupportedTransactionVersion": MAX_TX_VERSION}])
+    return _rpc(url, "getTransaction", _tx_params(signature))
+
+
+def transactions(url: str, sigs: list[str]) -> tuple[dict[str, dict | None], str]:
+    """Read several transactions, `TX_BATCH` to a POST, in the order given.
+
+    Returns what was read, by signature, and why the reading stopped early -
+    empty when it did not. It stops at the first transaction it could not
+    read, so everything in the answer comes before the first gap and a caller
+    walking in order never steps over one.
+
+    **A throttled batch answers HTTP 200.** The public node puts a per-item
+    error inside a successful response, `{"error": {"code": 429, ...}}` with
+    no `result`. Read as "no transaction", that is a trade silently dropped;
+    it is counted as unread instead. A `result` of null is different: the
+    node has no such transaction, which is an answer.
+    """
+    read: dict[str, dict | None] = {}
+    for start in range(0, len(sigs), TX_BATCH):
+        chunk = sigs[start:start + TX_BATCH]
+        batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
+                  "params": _tx_params(sig)} for i, sig in enumerate(chunk)]
+        try:
+            answer = _post(url, batch, "getTransaction", timeout=45)
+        except MemeSolError as exc:
+            return read, str(exc)
+        if not isinstance(answer, list):
+            return read, "RPC getTransaction: the batch came back as one object"
+        by_id = {item.get("id"): item for item in answer if isinstance(item, dict)}
+        for i, sig in enumerate(chunk):
+            item = by_id.get(i)
+            if item is None:
+                return read, f"RPC getTransaction: no answer for {sig[:8]}"
+            if item.get("error"):
+                return read, f"RPC getTransaction: {item['error']}"
+            read[sig] = item.get("result")
+    return read, ""
 
 
 def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
@@ -278,20 +329,21 @@ def new_trades(url: str, wallet: str, since: str = "",
     if not rows:
         return [], since, ""
 
+    window = [r for r in reversed(rows[:max_transactions]) if r.get("signature")]
+    read, why = transactions(url, [r["signature"] for r in window
+                                   if not r.get("err")])
+
     newest = since
     stuck = ""
     trades: list[Trade] = []
-    for row in reversed(rows[:max_transactions]):
-        signature = row.get("signature")
-        if not signature:
-            continue
+    for row in window:
+        signature = row["signature"]
         if not row.get("err"):
-            try:
-                tx = transaction(url, signature)
-            except MemeSolError as exc:
+            if signature not in read:
                 # Not read, so not passed: the next pass retries it.
-                stuck = f"stopped before {signature[:8]}: {exc}"[:300]
+                stuck = f"stopped before {signature[:8]}: {why}"[:300]
                 break
+            tx = read[signature]
             trade = parse_trade(tx, wallet, min_sol=min_sol) if tx else None
             if trade:
                 trades.append(trade)
