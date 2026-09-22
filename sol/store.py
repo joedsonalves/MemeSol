@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS targets (
     label          TEXT NOT NULL DEFAULT '',
     active         INTEGER NOT NULL DEFAULT 1,
     allocation_usd REAL NOT NULL DEFAULT 0,      -- 0 = no per-target cap
-    mirror_mode    TEXT NOT NULL DEFAULT 'newest_buy',
+    mirror_mode    TEXT NOT NULL DEFAULT 'proportional',
     added_at       INTEGER NOT NULL,
     note           TEXT NOT NULL DEFAULT '',
     -- newest signature already read off the chain for this wallet, so a quiet

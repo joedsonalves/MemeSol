@@ -54,3 +54,20 @@ def test_a_candidate_i_never_added_keeps_its_status(conn):
     status = store.row(conn, "SELECT status FROM candidates WHERE address = ?",
                        (TARGET,))["status"]
     assert status == "shortlisted"
+
+
+def test_a_new_target_follows_proportionally_unless_told_otherwise(conn):
+    # Every target came in on newest_buy and had to be switched by hand.
+    wallets.add(conn, TARGET, label="by hand")
+    assert wallets.get(conn, TARGET)["mirror_mode"] == "proportional"
+
+
+def test_a_target_adopted_from_the_finder_follows_proportionally(conn):
+    add_candidate(conn)
+    find.adopt(conn, TARGET)
+    assert wallets.get(conn, TARGET)["mirror_mode"] == "proportional"
+
+
+def test_the_mode_can_still_be_chosen(conn):
+    wallets.add(conn, TARGET, mirror_mode="newest_buy")
+    assert wallets.get(conn, TARGET)["mirror_mode"] == "newest_buy"

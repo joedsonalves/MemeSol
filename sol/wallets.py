@@ -51,6 +51,12 @@ MODE_HELP = {
 }
 SHIPPED_MODES = ("newest_buy", "follow_exit", "proportional")
 
+#: What a new target follows until I say otherwise. It was newest_buy, and
+#: every target I added came in copying only the entry, so I changed each one
+#: by hand afterwards - five of them in one evening. Proportional is how I
+#: actually follow a wallet; the mode stays one click away on the dashboard.
+DEFAULT_MODE = "proportional"
+
 #: The first target, from a wallet I picked by hand off its own record.
 SEED = (
     "83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN",
@@ -68,7 +74,7 @@ def valid_address(address: str) -> bool:
 
 
 def add(conn: sqlite3.Connection, address: str, label: str = "",
-        allocation_usd: float = 0.0, mirror_mode: str = "newest_buy",
+        allocation_usd: float = 0.0, mirror_mode: str = DEFAULT_MODE,
         note: str = "") -> None:
     address = address.strip()
     if not valid_address(address):
