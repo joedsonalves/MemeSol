@@ -79,12 +79,25 @@ def held_tokens(conn: sqlite3.Connection) -> set[str]:
 
 
 def set_price(conn: sqlite3.Connection, position_id: int, price: float) -> None:
-    """Record a new price. A falsy price is ignored, not stored as zero."""
+    """Record a new price. A falsy price is ignored, not stored as zero.
+
+    A price that is recorded is a confirmed one, so any reading being held for
+    a second opinion is cleared with it.
+    """
     if not price or price <= 0:
         return
     store.update(conn, "positions",
-                 {"last_price": float(price), "last_priced_at": store.now()},
+                 {"last_price": float(price), "last_priced_at": store.now(),
+                  "suspect_price": 0.0},
                  "id = ?", (position_id,))
+
+
+def hold_suspect(conn: sqlite3.Connection, position_id: int, price: float) -> None:
+    """Keep a violent reading aside until the next tick confirms or refutes it."""
+    store.update(conn, "positions", {"suspect_price": float(price)},
+                 "id = ?", (position_id,))
+    log(conn, position_id, "suspect", price,
+        "a move of 3x or more - waiting for a second reading before acting")
 
 
 def arm_trailing(conn: sqlite3.Connection, position_id: int, price: float,

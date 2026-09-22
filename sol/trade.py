@@ -22,7 +22,7 @@ import sqlite3
 import time
 from typing import Any
 
-from . import config, gmgn, mimic, positions, store
+from . import config, gmgn, mimic, positions, prices, store
 from .errors import BadResponse, MemeSolError, TradingRefused
 
 #: How long to wait for an order to reach a final state before giving up on it.
@@ -105,7 +105,9 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
     """Copy one buy. Returns the position id, or None if nothing was bought."""
     ticket = float(trigger.ticket_usd)
     try:
-        price = gmgn.price_of(trigger.token_address)
+        # The feed that will price the exits prices the entry. A token it
+        # cannot price is not entered: none of its exits could be measured.
+        price = prices.price_of(trigger.token_address)
     except MemeSolError as exc:
         store.skip(conn, "no_price", address=trigger.address,
                    token_address=trigger.token_address, symbol=trigger.symbol,
@@ -123,7 +125,7 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
             paper=True)
 
     try:
-        sol_price = gmgn.price_of(gmgn.SOL_MINT)
+        sol_price = prices.sol_price()
         wallet = trading_wallet()
         submitted = gmgn.swap_buy(
             wallet, trigger.token_address,
@@ -163,7 +165,7 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         return False
 
     try:
-        price = gmgn.price_of(position["token_address"])
+        price = prices.price_of(position["token_address"])
     except MemeSolError as exc:
         positions.log(conn, position_id, "failed", 0, f"scale-in: {exc}")
         return False
@@ -178,7 +180,7 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         return True
 
     try:
-        sol_price = gmgn.price_of(gmgn.SOL_MINT)
+        sol_price = prices.sol_price()
         wallet = trading_wallet()
         submitted = gmgn.swap_buy(
             wallet, position["token_address"],
@@ -216,7 +218,7 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
     current = price
     if not current:
         try:
-            current = gmgn.price_of(position["token_address"])
+            current = prices.price_of(position["token_address"])
         except MemeSolError:
             current = position["last_price"] or position["entry_price"]
     if not current:
@@ -250,7 +252,7 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
     if amount not in (None, "", 0) and decimals not in (None, ""):
         sol_out = float(amount) / (10 ** int(decimals))
         try:
-            proceeds = sol_out * gmgn.price_of(gmgn.SOL_MINT)
+            proceeds = sol_out * prices.sol_price()
         except MemeSolError:
             proceeds = current * qty_sold
     else:

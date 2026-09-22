@@ -197,8 +197,8 @@ FIELDS: tuple[Field, ...] = (
           "position to mirror. The first live sweep found four of these.", "SOL"),
     Field("SOL_PRICE_TTL_SEC", "Execution", "int", 300, "SOL price cache",
           "The chain says how much SOL moved, not how many dollars. One "
-          "cached GMGN price turns one into the other - this is how long that "
-          "price is trusted for.", "s"),
+          "cached Jupiter price turns one into the other - this is how long "
+          "that price is trusted for.", "s"),
     Field("AUTO_PACE", "Execution", "bool", True, "Fit the hourly ceiling",
           "Stretch the polling intervals automatically so that however many "
           "targets are being followed, the calls stay inside the hourly "
@@ -215,7 +215,8 @@ FIELDS: tuple[Field, ...] = (
           "not seconds, and it is the most expensive call I make.", "s"),
     Field("PRICE_POLL_SEC", "Execution", "int", 8, "Position price interval",
           "How often open positions are re-priced. An exit that is late costs "
-          "more than a trigger that is late.", "s"),
+          "more than a trigger that is late. One free Jupiter call prices up "
+          "to fifty positions, so this costs no GMGN calls at all.", "s"),
     Field("PRIORITY_FEE", "Execution", "float", 0.0, "Priority fee",
           "Extra SOL paid for inclusion. 0 = let GMGN decide.", "SOL"),
 )
