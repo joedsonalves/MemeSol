@@ -203,3 +203,29 @@ def test_running_out_of_calls_is_not_a_safety_verdict(conn, monkeypatch):
     monkeypatch.setattr(gmgn, "token_info",
                         lambda address: {"liquidity": 50000, "is_honeypot": 0})
     assert len(mirror.scan(conn, make_settings())) == 1
+
+
+def test_a_chain_signal_gets_its_symbol_from_the_safety_read(conn, monkeypatch):
+    # The chain gives a mint and no name, so positions opened as "AtcY...pump"
+    # while the symbol was in the token read the safety check had just made.
+    from sol import gmgn
+
+    monkeypatch.setattr(gmgn, "token_info", lambda address: {
+        "symbol": "FLAME", "liquidity": 50000, "is_honeypot": 0})
+    add_event(conn)
+    conn.execute("UPDATE target_activity SET symbol = ''")
+    triggers = mirror.scan(conn, make_settings())
+    assert triggers[0].symbol == "FLAME"
+    assert store.row(conn, "SELECT symbol FROM target_activity")["symbol"] == "FLAME"
+
+
+def test_a_refused_chain_signal_is_logged_with_its_symbol(conn, monkeypatch):
+    from sol import gmgn
+
+    monkeypatch.setattr(gmgn, "token_info", lambda address: {
+        "symbol": "RUG", "liquidity": 50000, "is_honeypot": 1})
+    add_event(conn)
+    conn.execute("UPDATE target_activity SET symbol = ''")
+    assert mirror.scan(conn, make_settings()) == []
+    skip = mirror.recent_skips(conn)[0]
+    assert (skip["reason"], skip["symbol"]) == ("safety", "RUG")

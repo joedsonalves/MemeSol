@@ -112,12 +112,17 @@ def unhandled(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
         "ORDER BY a.timestamp ASC LIMIT ?", (limit,))
 
 
-def safety_verdict(token_address: str, s: Any) -> tuple[bool, str]:
+def safety_verdict(token_address: str, s: Any) -> tuple[bool, str, str]:
     """The thin floor before buying. Unknown is never a pass.
 
     Deliberately small: the target wallet is the filter (ADR 001). This exists
     because a good wallet can be sniped or tricked too, and the two fields it
     reads ship inline with data I am already fetching.
+
+    Returns the token's symbol as well. The chain gives a mint and no name, so
+    every position copied from a chain read opened with an empty symbol and
+    the dashboard showed "AtcY...pump" - while the symbol sat in this very
+    response, read and thrown away.
     """
     try:
         info = gmgn.token_info(token_address)
@@ -127,25 +132,28 @@ def safety_verdict(token_address: str, s: Any) -> tuple[bool, str]:
         # of calls. The caller leaves it for the next cycle instead.
         raise
     except MemeSolError as exc:
-        return False, f"could not read the token: {exc}"
+        return False, f"could not read the token: {exc}", ""
+
+    symbol = str(info.get("symbol") or "")[:40]
 
     honeypot = info.get("is_honeypot")
     if honeypot in (True, 1, "1", "true"):
-        return False, "honeypot"
+        return False, "honeypot", symbol
 
     if s.min_liquidity_usd:
         liquidity = info.get("liquidity")
         if liquidity in (None, "", "null"):
-            return False, "liquidity unknown"
+            return False, "liquidity unknown", symbol
         if float(liquidity) < s.min_liquidity_usd:
-            return False, f"liquidity ${float(liquidity):,.0f} < ${s.min_liquidity_usd:,.0f}"
+            return (False, f"liquidity ${float(liquidity):,.0f} < "
+                           f"${s.min_liquidity_usd:,.0f}", symbol)
 
     if s.max_rug_ratio:
         rug = info.get("rug_ratio")
         if rug not in (None, "", "null") and float(rug) > s.max_rug_ratio:
-            return False, f"rug ratio {float(rug):.2f} > {s.max_rug_ratio:g}"
+            return False, f"rug ratio {float(rug):.2f} > {s.max_rug_ratio:g}", symbol
 
-    return True, "ok"
+    return True, "ok", symbol
 
 
 def scan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> list[Trigger]:
@@ -274,13 +282,20 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
             if out_of_calls:
                 continue          # unhandled: the next cycle looks again
             try:
-                passed, why = safety_verdict(event["token_address"], s)
+                passed, why, symbol = safety_verdict(event["token_address"], s)
             except RateLimited:
                 # Left unhandled, so the next cycle checks it again - still
                 # inside the age gate if the refusal was brief, `too_late` if
                 # it was not. Either way the reason recorded is the true one.
                 out_of_calls = True
                 continue
+            if symbol and not event["symbol"]:
+                event["symbol"] = symbol
+                conn.execute(
+                    "UPDATE target_activity SET symbol = ? WHERE tx_hash = ? "
+                    "AND address = ? AND token_address = ?",
+                    (symbol, event["tx_hash"], event["address"],
+                     event["token_address"]))
             if not passed:
                 _refuse(conn, event, "safety", why)
                 continue
