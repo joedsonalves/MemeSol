@@ -262,3 +262,63 @@ def test_a_first_buy_is_a_new_position(conn):
     add_event(conn)
     _held_before(conn, 0.0)
     assert len(mirror.scan(conn, make_settings(), check_safety=False)) == 1
+
+
+
+# --- the safety floor: Jupiter first, GMGN for what only GMGN knows ------------
+
+def _sources(monkeypatch, jupiter, gmgn_info):
+    from sol import gmgn, prices
+    from sol.errors import BadResponse
+    asked = []
+
+    def token(mint):
+        if jupiter is None:
+            raise BadResponse("Jupiter does not know it")
+        return jupiter
+
+    def info(mint):
+        asked.append(mint)
+        return gmgn_info
+
+    monkeypatch.setattr(prices, "token", token)
+    monkeypatch.setattr(gmgn, "token_info", info)
+    return asked
+
+
+CLEAN_JUP = {"symbol": "FLAME", "liquidity": 50000,
+             "audit": {"freezeAuthorityDisabled": True, "mintAuthorityDisabled": True}}
+CLEAN_GMGN = {"symbol": "FLAME", "liquidity": 50000, "is_honeypot": 0, "rug_ratio": 0.1}
+
+
+def test_a_live_freeze_authority_is_refused_without_asking_gmgn(conn, monkeypatch):
+    asked = _sources(monkeypatch, {**CLEAN_JUP, "audit": {"freezeAuthorityDisabled": False}},
+                     CLEAN_GMGN)
+    passed, why, symbol = mirror.safety_verdict(TOKEN, make_settings())
+    assert not passed and "freeze" in why and symbol == "FLAME"
+    assert asked == []
+
+
+def test_a_thin_pool_is_refused_on_jupiters_number_alone(conn, monkeypatch):
+    asked = _sources(monkeypatch, {**CLEAN_JUP, "liquidity": 900}, CLEAN_GMGN)
+    passed, why, _ = mirror.safety_verdict(TOKEN, make_settings(min_liquidity_usd=5000))
+    assert not passed and "900" in why
+    assert asked == []
+
+
+def test_gmgn_still_has_the_last_word_on_a_honeypot(conn, monkeypatch):
+    asked = _sources(monkeypatch, CLEAN_JUP, {**CLEAN_GMGN, "is_honeypot": 1})
+    passed, why, _ = mirror.safety_verdict(TOKEN, make_settings())
+    assert (passed, why) == (False, "honeypot")
+    assert asked == [TOKEN]
+
+
+def test_a_token_jupiter_does_not_know_is_judged_by_gmgn_alone(conn, monkeypatch):
+    _sources(monkeypatch, None, {**CLEAN_GMGN, "liquidity": 1000})
+    passed, why, symbol = mirror.safety_verdict(TOKEN, make_settings(min_liquidity_usd=5000))
+    assert not passed and "1,000" in why and symbol == "FLAME"
+
+
+def test_both_clean_is_a_pass(conn, monkeypatch):
+    _sources(monkeypatch, CLEAN_JUP, CLEAN_GMGN)
+    assert mirror.safety_verdict(TOKEN, make_settings()) == (True, "ok", "FLAME")
