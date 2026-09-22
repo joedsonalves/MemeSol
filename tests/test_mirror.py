@@ -322,3 +322,25 @@ def test_a_token_jupiter_does_not_know_is_judged_by_gmgn_alone(conn, monkeypatch
 def test_both_clean_is_a_pass(conn, monkeypatch):
     _sources(monkeypatch, CLEAN_JUP, CLEAN_GMGN)
     assert mirror.safety_verdict(TOKEN, make_settings()) == (True, "ok", "FLAME")
+
+
+def test_a_target_buying_the_token_it_created_is_not_copied(conn, monkeypatch):
+    # A candidate with $58k of realised profit in a week had launched eleven
+    # tokens and was trading one of them. Copying that buy makes me the exit.
+    asked = _sources(monkeypatch, {**CLEAN_JUP, "dev": TARGET}, CLEAN_GMGN)
+    passed, why, _ = mirror.safety_verdict(TOKEN, make_settings(), buyer=TARGET)
+    assert not passed and "created this token" in why
+    assert asked == []
+
+
+def test_someone_elses_token_is_judged_as_usual(conn, monkeypatch):
+    _sources(monkeypatch, {**CLEAN_JUP, "dev": "SomeoneElse"}, CLEAN_GMGN)
+    assert mirror.safety_verdict(TOKEN, make_settings(), buyer=TARGET)[0]
+
+
+def test_the_mirror_says_who_is_buying(conn, monkeypatch):
+    _sources(monkeypatch, {**CLEAN_JUP, "dev": TARGET}, CLEAN_GMGN)
+    add_event(conn)
+    assert mirror.scan(conn, make_settings()) == []
+    skip = mirror.recent_skips(conn)[0]
+    assert skip["reason"] == "safety" and "created this token" in skip["detail"]
