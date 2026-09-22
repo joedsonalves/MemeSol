@@ -182,3 +182,24 @@ def test_the_refusal_names_which_target_already_holds_it(conn):
     detail = mirror.recent_skips(conn)[0]["detail"]
     assert "Target 1" in detail          # the wallet that actually holds it
     assert "however many targets agree" in detail
+
+
+def test_running_out_of_calls_is_not_a_safety_verdict(conn, monkeypatch):
+    # A rate-limited token read came back as "could not read the token",
+    # was recorded as a `safety` refusal, and the signal was gone for good.
+    from sol import gmgn
+    from sol.errors import RateLimited
+
+    def refused(address):
+        raise RateLimited("local rate budget is empty")
+
+    monkeypatch.setattr(gmgn, "token_info", refused)
+    add_event(conn)
+    assert mirror.scan(conn, make_settings()) == []
+    assert mirror.recent_skips(conn) == []
+    assert len(mirror.unhandled(conn)) == 1
+
+    # The next cycle, with calls to spare, copies it.
+    monkeypatch.setattr(gmgn, "token_info",
+                        lambda address: {"liquidity": 50000, "is_honeypot": 0})
+    assert len(mirror.scan(conn, make_settings())) == 1

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import gmgn, mimic, positions, sizing, store, wallets
-from .errors import MemeSolError
+from .errors import MemeSolError, RateLimited
 
 
 @dataclass(frozen=True)
@@ -121,6 +121,11 @@ def safety_verdict(token_address: str, s: Any) -> tuple[bool, str]:
     """
     try:
         info = gmgn.token_info(token_address)
+    except RateLimited:
+        # Not a verdict on the token. Refusing here would record "safety" and
+        # drop the signal for good, when all that happened is that I was out
+        # of calls. The caller leaves it for the next cycle instead.
+        raise
     except MemeSolError as exc:
         return False, f"could not read the token: {exc}"
 
@@ -161,6 +166,7 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
     triggers: list[Trigger] = []
     sells: list = []
     adds: list = []
+    out_of_calls = False
     now = store.now()
     held = positions.held_tokens(conn)
     open_count = len(positions.open_positions(conn))
@@ -265,7 +271,16 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
             continue
 
         if check_safety:
-            passed, why = safety_verdict(event["token_address"], s)
+            if out_of_calls:
+                continue          # unhandled: the next cycle looks again
+            try:
+                passed, why = safety_verdict(event["token_address"], s)
+            except RateLimited:
+                # Left unhandled, so the next cycle checks it again - still
+                # inside the age gate if the refusal was brief, `too_late` if
+                # it was not. Either way the reason recorded is the true one.
+                out_of_calls = True
+                continue
             if not passed:
                 _refuse(conn, event, "safety", why)
                 continue
