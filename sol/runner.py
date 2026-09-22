@@ -207,11 +207,28 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
         except MemeSolError as exc:
             log(f"  ! chain read failed for {target['address'][:6]}: {exc}")
             continue
+        name = target["label"] or target["address"][:6]
         if result["new"]:
-            seen.append(f"{target['label'] or target['address'][:6]}: "
-                        f"{result['new']} trade(s), newest "
+            seen.append(f"{name}: {result['new']} trade(s), newest "
                         f"{result['newest_lag_sec']}s old")
+        if result.get("stuck"):
+            _report_stuck(target["address"], name, result["stuck"])
     return seen
+
+
+def _report_stuck(address: str, name: str, why: str) -> None:
+    """Say that a wallet's reading stopped, and why - every five minutes.
+
+    Silence here is how a target went blind for two days: its transactions
+    were in a format the reader refused, and nothing said so.
+    """
+    now = time.time()
+    key = ("stuck", address)
+    last_why, last_at = _paced.get(key, ("", 0.0))
+    if why == last_why and now - last_at < 300:
+        return
+    _paced[key] = (why, now)
+    log(f"  ! chain read for {name} {why}")
 
 
 def pace(s: Any, targets: int) -> dict:
