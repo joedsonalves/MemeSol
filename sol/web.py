@@ -223,6 +223,10 @@ PAGE = r"""<!doctype html>
   a.btn { display:inline-block; text-decoration:none; border:1px solid var(--line);
           border-radius:7px; padding:4px 8px; font-size:11px; color:var(--dim); }
   a.btn:hover { border-color:var(--accent); color:var(--accent); }
+  a.tlink { display:inline-block; text-decoration:none; border:1px solid var(--line);
+            border-radius:5px; padding:0 5px; margin-left:5px; font-size:10px;
+            color:var(--dim); font-weight:400; vertical-align:1px; }
+  a.tlink:hover { border-color:var(--accent); color:var(--accent); }
   button[disabled] { opacity:.55; cursor:default; }
   button.ghost.on { color:var(--accent); border-color:var(--accent);
                     background:var(--accent-soft); }
@@ -412,6 +416,18 @@ const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g,
     c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const short = (a) => a ? a.slice(0, 4) + "…" + a.slice(-4) : "-";
 
+// Every token gets the same two doors wherever it appears: its chart on GMGN,
+// and its contract on Solscan. The title carries the full address, so a
+// hover is enough to check which of two same-named tokens this one is.
+function tokenLinks(mint) {
+  if (!mint) return "";
+  const m = encodeURIComponent(mint);
+  return '<a class="tlink" href="https://gmgn.ai/sol/token/' + m + '" target="_blank" '
+      + 'rel="noopener noreferrer" title="Chart on GMGN">chart \u2197</a>'
+    + '<a class="tlink" href="https://solscan.io/token/' + m + '" target="_blank" '
+      + 'rel="noopener noreferrer" title="Contract ' + esc(mint) + ' on Solscan">contract \u2197</a>';
+}
+
 // Every setting and control gets one of these. 26 fields with their help text
 // permanently on screen is a wall nobody reads; the same text behind a hover
 // is there at the moment the question is actually being asked.
@@ -572,6 +588,7 @@ function renderPositions() {
       : '';
     return '<tr>'
       + '<td><b>' + esc(p.symbol || short(p.token_address)) + '</b>'
+        + tokenLinks(p.token_address)
         + (armed ? '<span class="tag armed">trailing</span>' : '')
         + (p.paper ? '<span class="tag">paper</span>' : '')
         + '<div class="dim">' + esc(exit) + esc(timestop) + esc(envelope) + '</div></td>'
@@ -632,6 +649,7 @@ function renderTargets() {
           .map(h => '<th>' + h + '</th>').join("")
       + '</tr></thead><tbody>' + t.holdings.map(h => '<tr>'
         + '<td><b>' + esc(h.symbol || short(h.token_address)) + '</b>'
+          + tokenLinks(h.token_address)
           + (h.is_honeypot === 1 ? '<span class="tag down">honeypot</span>' : '')
           + (h.launchpad ? '<span class="tag">' + esc(h.launchpad) + '</span>' : '') + '</td>'
         + '<td>' + qty(h.balance) + '</td>'
@@ -709,7 +727,7 @@ function flowInner(address) {
       + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
       + '<td class="' + (a.event_type === 'buy' ? 'up' : a.event_type === 'sell' ? 'down' : 'dim')
         + '">' + esc(a.event_type) + '</td>'
-      + '<td>' + esc(a.symbol || short(a.token_address)) + '</td>'
+      + '<td>' + esc(a.symbol || short(a.token_address)) + tokenLinks(a.token_address) + '</td>'
       + '<td>' + qty(a.token_amount) + '</td>'
       + '<td>' + usd(a.cost_usd, 0) + '</td>'
       + '<td>' + (a.price_usd ? Number(a.price_usd).toPrecision(4) : '-') + '</td>'
@@ -1248,7 +1266,7 @@ function renderSkips() {
       + '</tr></thead><tbody>' + S.skips.map(s => '<tr>'
         + '<td class="dim">' + ago(s.at) + ' ago</td>'
         + '<td class="warn">' + esc(s.reason) + '</td>'
-        + '<td>' + esc(s.symbol || short(s.token_address)) + '</td>'
+        + '<td>' + esc(s.symbol || short(s.token_address)) + tokenLinks(s.token_address) + '</td>'
         + '<td class="dim">' + esc(s.detail) + '</td></tr>').join("")
       + '</tbody></table></div>'
     : '<div class="empty">Nothing refused yet. This table is the record of what my rules cost me.</div>';
@@ -1260,7 +1278,8 @@ function renderClosed() {
       + ['Token', 'Reason', 'Cost', 'Proceeds', 'Fees', 'P&L', 'Held', 'Closed']
           .map(h => '<th>' + h + '</th>').join("")
       + '</tr></thead><tbody>' + S.closed.map(p => '<tr>'
-        + '<td>' + esc(p.symbol || short(p.token_address)) + (p.paper ? '<span class="tag">paper</span>' : '') + '</td>'
+        + '<td>' + esc(p.symbol || short(p.token_address)) + tokenLinks(p.token_address)
+          + (p.paper ? '<span class="tag">paper</span>' : '') + '</td>'
         + '<td>' + esc(p.exit_reason) + '</td>'
         + '<td>' + usd(p.initial_cost_usd || 0) + '</td>'
         + '<td>' + usd(p.proceeds_usd) + '</td>'
