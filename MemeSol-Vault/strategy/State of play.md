@@ -36,8 +36,8 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **85** |
-| tests | **186 passing**, ~0.5s |
+| merged pull requests | **88** |
+| tests | **199 passing**, ~0.6s |
 | GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
 | targets | **7** — Target 1, Found 3idd, ECnH, DZ8T, CAcP, mDR9, Hpo7 |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |

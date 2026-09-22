@@ -28,7 +28,7 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
   come from Jupiter; GMGN is kept for judgement
   ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
 - **Phases 0 and 1 are done.** The bot reads its targets, the dashboard shows
-  everything, and there are **186 tests across 85 merged pull requests** —
+  everything, and there are **199 tests across 88 merged pull requests** —
   exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
 - First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
   +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why
@@ -90,6 +90,7 @@ sell* do not transfer between them — see
 - [[rules/Zero means the rule is off]]
 - [[rules/The line that changes when the money is real]]
 - [[rules/What the two dashboards are]]
+- [[rules/A big bag leaves first]] — the target's first sell closes everything when its bag is over 5% of the liquidity
 
 ## Traps
 
