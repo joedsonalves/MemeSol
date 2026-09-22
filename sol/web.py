@@ -140,6 +140,10 @@ def state(conn: sqlite3.Connection) -> dict:
         row["timestop_left_sec"] = (
             max(0, int(s.timestop_min * 60 - row["age_sec"])) if s.timestop_min else 0)
         row["envelope"] = mimic.envelope(conn, row)
+        source = wallets.get(conn, row["source_address"] or "") or {}
+        row["watching"] = exits.watching(
+            row, s, mode=source.get("mirror_mode", ""),
+            source=source.get("label") or (row["source_address"] or "")[:6])
     return {
         "capital": positions.capital(conn, float(s.bankroll_usd)),
         "live": live,
@@ -558,7 +562,7 @@ function renderPositions() {
       ? 'trailing from ' + Number(p.peak_price).toPrecision(4)
         + ' · floor ' + (p.trailing_floor ? Number(p.trailing_floor).toPrecision(4) : "off")
         + ' · ' + pct(-p.peak_drawdown_pct) + ' from peak'
-      : 'waiting for the stop-win';
+      : (p.watching || '');
     const timestop = p.timestop_left_sec
       ? ' · time-stop in ' + Math.ceil(p.timestop_left_sec / 60) + 'm' : '';
     const env = p.envelope || {};

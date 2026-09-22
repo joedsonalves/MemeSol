@@ -249,3 +249,41 @@ def test_a_mix_warns_only_about_the_stranded_one():
 def test_ordinary_settings_produce_no_warnings():
     assert exits.warnings(make_settings(stopwin_pct=100, trailing_pct=30,
                                         stoploss_pct=35, timestop_min=0)) == []
+
+
+# --- what the dashboard says is watching a position ---------------------
+
+def test_a_stopwin_that_is_off_is_never_named():
+    # The dashboard said "waiting for the stop-win" under positions whose
+    # stop-win was 0, copied from a target in proportional mode.
+    s = make_settings(stopwin_pct=0, stopwin_usd=0, stoploss_pct=0)
+    text = exits.watching(make_position(source_address="3idd"), s,
+                          mode="proportional", source="Found 3idd")
+    assert "stop-win" not in text
+    assert text == "copying Found 3idd's sells"
+
+
+def test_the_rules_that_are_on_are_named():
+    s = make_settings(stopwin_pct=100, stoploss_pct=35)
+    text = exits.watching(make_position(), s, mode="newest_buy")
+    assert text == "stop-win at +100% · stop-loss at -35%"
+
+
+def test_nothing_on_says_only_the_button_sells():
+    s = make_settings(stopwin_pct=0, stopwin_usd=0, stoploss_pct=0)
+    assert "only the sell button" in exits.watching(make_position(), s,
+                                                   mode="newest_buy")
+
+
+def test_a_removed_target_is_said_to_be_no_longer_copied():
+    s = make_settings(stopwin_pct=0, stopwin_usd=0, stoploss_pct=0)
+    text = exits.watching(make_position(source_address="2YXxL3"), s,
+                          mode="", source="2YXxL3")
+    assert "no longer followed" in text
+
+
+def test_a_trailing_position_does_not_wait_for_the_stopwin_it_already_hit():
+    s = make_settings(stopwin_pct=100, stoploss_pct=0)
+    text = exits.watching(make_position(state="trailing"), s, mode="follow_exit",
+                          source="T1")
+    assert text == "leaves when T1 leaves"

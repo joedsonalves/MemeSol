@@ -62,6 +62,39 @@ def stopwin_reached(position: dict, s: Any) -> tuple[bool, str]:
     return False, ""
 
 
+def watching(position: dict, s: Any, mode: str = "", source: str = "") -> str:
+    """What will take this position out, in words, for the dashboard.
+
+    The line under every open position used to be "waiting for the stop-win"
+    whatever was true: with the stop-win at 0 and the target copied in
+    `proportional`, nothing was waiting for a stop-win at all - the position
+    leaves when the target sells. A label that names a rule which is off is
+    how I end up trusting a guard that does not exist.
+
+    `mode` is the source target's mirror mode, empty when that target is no
+    longer followed - in which case its sells are no longer being copied
+    either, and that is worth saying.
+    """
+    who = source or "the target"
+    parts: list[str] = []
+    if position.get("state") == "open":
+        if s.stopwin_pct:
+            parts.append(f"stop-win at +{s.stopwin_pct:g}%")
+        if s.stopwin_usd:
+            parts.append(f"stop-win at +${s.stopwin_usd:g}")
+    if s.stoploss_pct:
+        parts.append(f"stop-loss at -{abs(s.stoploss_pct):g}%")
+    if mode == "proportional":
+        parts.insert(0, f"copying {who}'s sells")
+    elif mode == "follow_exit":
+        parts.insert(0, f"leaves when {who} leaves")
+    elif not mode and position.get("source_address"):
+        parts.insert(0, f"{who} is no longer followed - its sells are not copied")
+    if not parts:
+        return "no exit rule is on - only the sell button closes this"
+    return " · ".join(parts)
+
+
 def decide(position: dict, s: Any) -> Decision:
     """What should happen to this position right now.
 
