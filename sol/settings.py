@@ -78,6 +78,13 @@ FIELDS: tuple[Field, ...] = (
           "Only copy a buy where the target itself spent at least this much. A "
           "wallet putting $20 into something is not telling me the same thing "
           "as one putting $2,000 in. 0 = copy every size.", "$"),
+    Field("COPY_SCALE_INS", "Entry", "bool", False, "Enter on a scale-in",
+          "Open a position when the target adds to a token it ALREADY held, "
+          "not only when it opens a new one. Off = new positions only, which "
+          "is what the mirror modes promise: a target topping up something it "
+          "bought days ago is managing an old trade, and most of its position "
+          "sits at a price I will never get. Positions I already hold follow "
+          "its scale-ins through proportional mode either way."),
     Field("MIN_LIQUIDITY_USD", "Entry", "float", 5000.0, "Min liquidity",
           "Refuse a token thinner than this - I have to be able to sell it "
           "again. 0 = no floor.", "$"),
