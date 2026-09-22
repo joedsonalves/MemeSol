@@ -48,7 +48,21 @@ from .errors import BadResponse, MemeSolError
 DEFAULT_RPC = "https://api.mainnet-beta.solana.com"
 
 WSOL = "So11111111111111111111111111111111111111112"
+USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 LAMPORTS = 1_000_000_000
+
+#: What a trade is PAID WITH, never what it is a position in.
+#:
+#: Only WSOL was excluded at first. Then Found 3idd swapped its USDC back into
+#: SOL and the reader recorded it as "sold 100% of EPjFWd": a sell of a token.
+#: The reverse - parking profit in USDC - would have been recorded as a buy,
+#: and the mirror copies buys. Memetic found the same thing from the other side.
+STABLES = frozenset({USDC, USDT})
+CURRENCIES = frozenset({WSOL}) | STABLES
+
+#: A stablecoin leg under this is dust, not a payment.
+MIN_TRADE_USD = 1.0
 
 #: Below this, a token balance change is dust or a rounding artefact.
 DUST = 1e-9
@@ -85,10 +99,16 @@ class Trade:
     fraction: float | None    # of what it held, when that is knowable
     sol_delta: float          # negative on a buy, positive on a sell
     timestamp: int
+    usd_delta: float = 0.0    # stablecoins moved, when it paid in USDC/USDT
+    fee_sol: float = 0.0      # the network fee it paid, priority included
 
     @property
     def sol_spent(self) -> float:
         return abs(self.sol_delta)
+
+    def value_usd(self, sol_price: float) -> float:
+        """What the trade was worth: the SOL leg priced, plus any stablecoin leg."""
+        return self.sol_spent * (sol_price or 0.0) + abs(self.usd_delta)
 
 
 def _rpc(url: str, method: str, params: list, timeout: int = 25) -> Any:
@@ -126,7 +146,8 @@ def transaction(url: str, signature: str) -> dict | None:
         "encoding": "jsonParsed", "maxSupportedTransactionVersion": MAX_TX_VERSION}])
 
 
-def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade | None:
+def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
+                min_usd: float = MIN_TRADE_USD) -> Trade | None:
     """Turn a transaction into a trade, or None if it was not one.
 
     The token balance the wallet held before and after is in the transaction
@@ -134,6 +155,18 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade 
     moved no token, or moved several, is skipped: a multi-token swap is not a
     position change I know how to mirror, and guessing which leg mattered is
     how a mirror sells the wrong thing.
+
+    **What paid for it** is SOL, wherever the SOL sat, or a stablecoin:
+
+    - the SOL leg is the wallet's native balance *plus* its wrapped SOL. A
+      wallet that keeps a standing WSOL account pays out of that, and its
+      native balance moves by the fee alone - which read as "no SOL moved, not
+      a trade", so every such swap was skipped;
+    - a token bought or sold against USDC or USDT carries its value in that
+      leg, and was skipped the same way.
+
+    Switching between currencies - SOL to USDC and back - is not a position
+    and is never returned.
     """
     meta = (tx or {}).get("meta") or {}
     if meta.get("err"):
@@ -146,37 +179,47 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade 
         return None
     index = keys.index(wallet)
 
-    pre_sol = (meta.get("preBalances") or [0] * (index + 1))[index]
-    post_sol = (meta.get("postBalances") or [0] * (index + 1))[index]
-    sol_delta = (post_sol - pre_sol) / LAMPORTS
+    pre_native = meta.get("preBalances") or []
+    post_native = meta.get("postBalances") or []
+    if index >= len(pre_native) or index >= len(post_native):
+        return None
+    native_delta = (post_native[index] - pre_native[index]) / LAMPORTS
 
     def balances(rows: list) -> dict[str, float]:
+        """Per mint, summed: a wallet can hold one mint in several accounts."""
         out: dict[str, float] = {}
         for row in rows or []:
             if row.get("owner") != wallet:
                 continue
             mint = row.get("mint")
             amount = (row.get("uiTokenAmount") or {}).get("uiAmount")
-            if mint and mint != WSOL:
-                out[mint] = float(amount or 0)
+            if mint:
+                out[mint] = out.get(mint, 0.0) + float(amount or 0)
         return out
 
     before = balances(meta.get("preTokenBalances"))
     after = balances(meta.get("postTokenBalances"))
 
+    def moved_by(mint: str) -> float:
+        return after.get(mint, 0.0) - before.get(mint, 0.0)
+
+    sol_delta = native_delta + moved_by(WSOL)
+    usd_delta = sum(moved_by(m) for m in STABLES)
+
     moved = []
-    for mint in set(before) | set(after):
-        delta = after.get(mint, 0.0) - before.get(mint, 0.0)
+    for mint in (set(before) | set(after)) - CURRENCIES:
+        delta = moved_by(mint)
         if abs(delta) > DUST:
             moved.append((mint, delta))
     if len(moved) != 1:
-        return None            # nothing moved, or too much did
+        return None            # nothing moved, only currency did, or too much did
 
     mint, delta = moved[0]
 
-    # A trade moves SOL. Without that this is a claim, a receipt or a transfer
-    # the wallet happened to sign, and none of those are positions to mirror.
-    if abs(sol_delta) < min_sol:
+    # A trade is paid for. Without SOL or a stablecoin changing hands this is
+    # a claim, a receipt or a transfer the wallet happened to sign, and none
+    # of those are positions to mirror.
+    if abs(sol_delta) < min_sol and abs(usd_delta) < min_usd:
         return None
 
     held_before = before.get(mint, 0.0)
@@ -186,6 +229,9 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade 
         fraction = min(1.0, abs(delta) / held_before)
     elif delta > 0 and held_before > 0:
         fraction = abs(delta) / held_before
+
+    # Only the fee payer pays the fee, and the fee payer is the first key.
+    fee_sol = (float(meta.get("fee") or 0) / LAMPORTS) if index == 0 else 0.0
 
     return Trade(
         signature=tx.get("transaction", {}).get("signatures", [""])[0]
@@ -199,6 +245,8 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade 
         fraction=round(fraction, 8) if fraction is not None else None,
         sol_delta=round(sol_delta, 9),
         timestamp=int(tx.get("blockTime") or 0),
+        usd_delta=round(usd_delta, 6),
+        fee_sol=round(fee_sol, 9),
     )
 
 
@@ -271,16 +319,17 @@ def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
     not know or care which eye saw the trade. The difference is that
     `fraction` arrives exact instead of reconstructed.
     """
-    cost_usd = trade.sol_spent * sol_price if sol_price else 0.0
+    cost_usd = trade.value_usd(sol_price)
     price_usd = (cost_usd / trade.amount) if trade.amount else 0.0
+    fee_usd = trade.fee_sol * sol_price if sol_price else 0.0
     cursor_ = conn.execute(
         "INSERT OR IGNORE INTO target_activity "
         "(tx_hash, address, event_type, token_address, symbol, token_amount, "
         " cost_usd, buy_cost_usd, price_usd, gas_usd, launchpad, "
         " balance_before, balance_after, fraction, timestamp, seen_at, handled) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 'chain', ?, ?, ?, ?, ?, 0)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'chain', ?, ?, ?, ?, ?, 0)",
         (trade.signature, trade.wallet, trade.side, trade.mint, symbol,
-         trade.amount, round(cost_usd, 6), round(price_usd, 12),
+         trade.amount, round(cost_usd, 6), round(price_usd, 12), round(fee_usd, 6),
          trade.balance_before, trade.balance_after, trade.fraction,
          trade.timestamp, store.now()))
     return bool(cursor_.rowcount)

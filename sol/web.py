@@ -701,7 +701,7 @@ function flowInner(address) {
   if (!state.rows.length)
     return '<div class="empty">Nothing of this kind recorded yet.</div>';
   return '<div class="scroll"><table><thead><tr>'
-    + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fraction of its position']
+    + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fee paid', 'Fraction of its position']
         .map(h => '<th>' + h + '</th>').join("")
     + '</tr></thead><tbody>' + state.rows.map(a => '<tr>'
       + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
@@ -711,6 +711,7 @@ function flowInner(address) {
       + '<td>' + qty(a.token_amount) + '</td>'
       + '<td>' + usd(a.cost_usd, 0) + '</td>'
       + '<td>' + (a.price_usd ? Number(a.price_usd).toPrecision(4) : '-') + '</td>'
+      + '<td class="dim">' + (a.gas_usd ? usd(a.gas_usd, 3) : '-') + '</td>'
       + '<td class="' + (a.fraction != null ? '' : 'dim') + '">'
         + (a.fraction != null ? (a.fraction * 100).toFixed(0) + '%' : '-') + '</td>'
       + '</tr>').join("") + '</tbody></table></div>'
