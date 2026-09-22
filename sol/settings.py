@@ -207,9 +207,12 @@ FIELDS: tuple[Field, ...] = (
     Field("POLL_SEC", "Execution", "int", 20, "Activity poll interval",
           "How often a target's transactions are re-read. This is the one that "
           "decides how late I am to a trade.", "s"),
-    Field("HOLDINGS_POLL_SEC", "Execution", "int", 120, "Holdings interval",
-          "How often a target's positions are re-read. Slower than activity: a "
-          "stale holdings snapshot costs nothing.", "s"),
+    Field("HOLDINGS_POLL_SEC", "Execution", "int", 600, "Holdings interval",
+          "How often a target's positions are re-read from GMGN, for the P&L "
+          "per token on the dashboard. With the chain watching, no copy "
+          "decision reads it - the chain gives every balance exactly, at the "
+          "moment of the trade - so it only needs to be fresh enough to look "
+          "at. Every read is one GMGN call per target and fifty rows.", "s"),
     Field("STATS_POLL_SEC", "Execution", "int", 900, "Stats interval",
           "How often a target's profitability is re-read. It moves over days, "
           "not seconds, and it is the most expensive call I make.", "s"),
