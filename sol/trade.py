@@ -54,15 +54,51 @@ def trading_wallet() -> str:
 
 
 def _slipped(price: float, slippage_pct: float, buying: bool) -> float:
-    """The paper fill model: assume the worst end of the tolerance.
-
-    Optimistic paper trading is worse than none - it produces a record that
-    says the strategy works and a live account that says otherwise. Modelling
-    the full slippage is pessimistic on purpose; the real number comes out of
-    the fill-delay measurements once live.
-    """
+    """A price moved against me by `slippage_pct`."""
     factor = 1 + (slippage_pct / 100) if buying else 1 - (slippage_pct / 100)
     return price * factor
+
+
+def impact_pct(usd: float, liquidity: float | None, s: Any) -> float:
+    """How far one swap of `usd` moves the price against me, in percent.
+
+    The paper fill used to be the whole slippage tolerance - +30% on every buy
+    and -30% on every sell, a 46% round trip before the market moved at all.
+    That was meant as pessimism and it was fiction: my first paper position
+    shows an entry 29% above the target's, and the market had barely moved in
+    the 28 seconds between us. The PRD's own question - am I filled near the
+    target's price? - could not be answered while the model supplied the gap.
+
+    A constant-product pool with liquidity L holds about L/2 on each side, so
+    a swap of `usd` fills on average 2*usd/L away from the spot price. A $50
+    ticket into $20k of liquidity is 0.5%. That is capped at the tolerance,
+    since a real swap needing more would fail, and when the liquidity is
+    unknown the model is pessimistic again and charges the full tolerance.
+    """
+    ceiling = float(s.slippage_pct or 0)
+    if not liquidity or liquidity <= 0:
+        return ceiling
+    impact = 100 * 2 * float(usd) / float(liquidity)
+    return min(impact, ceiling) if ceiling else impact
+
+
+def fee_of(usd: float, s: Any) -> float:
+    """The assumed cost of one paper swap of `usd`, beyond the price."""
+    return float(usd) * float(s.fee_pct or 0) / 100
+
+
+def _liquidity(token: str) -> float | None:
+    try:
+        return prices.quote(token).liquidity
+    except MemeSolError:
+        return None
+
+
+def _gas_usd(report: dict) -> float:
+    try:
+        return float(report.get("gas_usd") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _await_final(order_id: str) -> dict:
@@ -107,7 +143,8 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
     try:
         # The feed that will price the exits prices the entry. A token it
         # cannot price is not entered: none of its exits could be measured.
-        price = prices.price_of(trigger.token_address)
+        quote = prices.quote(trigger.token_address)
+        price = quote.price
     except MemeSolError as exc:
         store.skip(conn, "no_price", address=trigger.address,
                    token_address=trigger.token_address, symbol=trigger.symbol,
@@ -116,13 +153,16 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
 
     can_go_live, why = live_allowed(s)
     if not can_go_live:
-        fill = _slipped(price, s.slippage_pct, buying=True)
+        # The ticket is what leaves the account; the fee comes out of it, so
+        # it is inside the cost basis and every P&L after this already pays it.
+        fill = _slipped(price, impact_pct(ticket, quote.liquidity, s), buying=True)
+        fee = fee_of(ticket, s)
         return positions.open_position(
             conn, token_address=trigger.token_address, symbol=trigger.symbol,
-            qty=ticket / fill, entry_price=fill, entry_cost_usd=ticket,
+            qty=(ticket - fee) / fill, entry_price=fill, entry_cost_usd=ticket,
             source_address=trigger.address, source_tx_hash=trigger.tx_hash,
             target_price=trigger.target_price, signal_at=trigger.signal_at,
-            paper=True)
+            paper=True, fees_usd=fee)
 
     try:
         sol_price = prices.sol_price()
@@ -144,12 +184,13 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
 
     report = final.get("report") or {}
     qty, fill = _fill_from_report(report, price, ticket)
+    gas = _gas_usd(report)       # paid on top of the ticket, so it is cost too
     return positions.open_position(
         conn, token_address=trigger.token_address, symbol=trigger.symbol,
-        qty=qty, entry_price=fill, entry_cost_usd=ticket,
+        qty=qty, entry_price=fill, entry_cost_usd=ticket + gas,
         source_address=trigger.address, source_tx_hash=trigger.tx_hash,
         target_price=trigger.target_price, signal_at=trigger.signal_at,
-        paper=False, order_id=order_id)
+        paper=False, order_id=order_id, fees_usd=gas)
 
 
 def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
@@ -165,7 +206,8 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         return False
 
     try:
-        price = prices.price_of(position["token_address"])
+        quote = prices.quote(position["token_address"])
+        price = quote.price
     except MemeSolError as exc:
         positions.log(conn, position_id, "failed", 0, f"scale-in: {exc}")
         return False
@@ -174,9 +216,10 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
 
     can_go_live, _ = live_allowed(s)
     if not can_go_live or position["paper"]:
-        fill = _slipped(price, s.slippage_pct, buying=True)
-        positions.add_to(conn, position_id, qty=usd / fill, cost_usd=usd,
-                         price=fill, detail=detail)
+        fill = _slipped(price, impact_pct(usd, quote.liquidity, s), buying=True)
+        fee = fee_of(usd, s)
+        positions.add_to(conn, position_id, qty=(usd - fee) / fill, cost_usd=usd,
+                         price=fill, detail=detail, fees_usd=fee)
         return True
 
     try:
@@ -196,9 +239,11 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         positions.log(conn, position_id, "failed", price, f"scale-in: {exc}")
         return False
 
-    qty, fill = _fill_from_report(final.get("report") or {}, price, usd)
-    positions.add_to(conn, position_id, qty=qty, cost_usd=usd, price=fill,
-                     detail=detail)
+    report = final.get("report") or {}
+    qty, fill = _fill_from_report(report, price, usd)
+    gas = _gas_usd(report)
+    positions.add_to(conn, position_id, qty=qty, cost_usd=usd + gas, price=fill,
+                     detail=detail, fees_usd=gas)
     return True
 
 
@@ -227,10 +272,13 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
     qty_sold = position["qty"] * percent / 100
 
     if position["paper"] or not live_allowed(s)[0]:
-        fill = _slipped(current, s.slippage_pct, buying=False)
+        worth = current * qty_sold
+        fill = _slipped(current, impact_pct(worth, _liquidity(position["token_address"]), s),
+                        buying=False)
+        gross = fill * qty_sold
         return positions.close(conn, position_id, price=fill,
-                               proceeds_usd=fill * qty_sold, reason=reason,
-                               qty_sold=qty_sold)
+                               proceeds_usd=gross, reason=reason,
+                               qty_sold=qty_sold, fees_usd=fee_of(gross, s))
 
     try:
         wallet = trading_wallet()
@@ -259,4 +307,5 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
         proceeds = current * qty_sold
 
     return positions.close(conn, position_id, price=current, proceeds_usd=proceeds,
-                           reason=reason, qty_sold=qty_sold)
+                           reason=reason, qty_sold=qty_sold,
+                           fees_usd=_gas_usd(report))

@@ -122,7 +122,8 @@ def raise_peak(conn: sqlite3.Connection, position_id: int, price: float) -> None
 
 
 def add_to(conn: sqlite3.Connection, position_id: int, *, qty: float,
-           cost_usd: float, price: float, detail: str = "") -> dict | None:
+           cost_usd: float, price: float, detail: str = "",
+           fees_usd: float = 0.0) -> dict | None:
     """Scale into a position I already hold.
 
     The entry price becomes the weighted average, so every percentage the exit
@@ -146,6 +147,8 @@ def add_to(conn: sqlite3.Connection, position_id: int, *, qty: float,
         "entry_price": (new_cost / new_qty) if new_qty else position["entry_price"],
         "last_price": float(price) or position["last_price"],
         "last_priced_at": store.now(),
+        # Recorded, not charged again: the fee is inside `cost_usd` already.
+        "fees_usd": position["fees_usd"] + float(fees_usd or 0),
     }, "id = ?", (position_id,))
     log(conn, position_id, "added", price,
         detail or f"scaled in {qty:.6g} for ${cost_usd:,.2f}")
@@ -225,6 +228,10 @@ def capital(conn: sqlite3.Connection, bankroll: float) -> dict[str, Any]:
     value = sum(p["value_usd"] for p in live)
     realized = store.row(
         conn, "SELECT COALESCE(SUM(realized_pnl), 0) AS total FROM positions")["total"]
+    # Every fee is already inside a cost basis or out of a proceeds figure, so
+    # this total is shown, never subtracted a second time.
+    fees = store.row(
+        conn, "SELECT COALESCE(SUM(fees_usd), 0) AS total FROM positions")["total"]
     day_ago = store.now() - 86400
     spent_today = spent_since(conn, day_ago)
     return {
@@ -234,6 +241,7 @@ def capital(conn: sqlite3.Connection, bankroll: float) -> dict[str, Any]:
         "unrealized": value - deployed,
         "free": bankroll - deployed,
         "realized_total": realized,
+        "fees_total": fees,
         "spent_24h": spent_today,
         "open_count": len(live),
     }

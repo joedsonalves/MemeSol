@@ -147,9 +147,11 @@ def run_triggers(conn: sqlite3.Connection, s: Any) -> list[str]:
             continue
         after = positions.get(conn, order.position_id)
         if after and before:
-            # The proceeds stay inside the operation, ready for a re-entry.
+            # The proceeds stay inside the operation, ready for a re-entry -
+            # net of the fee, which is money that did not come back.
             mimic.credit(conn, order.position_id,
-                         after["proceeds_usd"] - before["proceeds_usd"])
+                         (after["proceeds_usd"] - before["proceeds_usd"])
+                         - (after["fees_usd"] - before["fees_usd"]))
         done.append(f"sold {order.percent}% of #{order.position_id} - {order.detail}")
 
     for order in plan.adds:
