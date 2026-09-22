@@ -106,8 +106,18 @@ def set_active(conn: sqlite3.Connection, address: str, active: bool) -> None:
 
 
 def remove(conn: sqlite3.Connection, address: str) -> None:
-    """Forget a target. Its snapshots and activity stay - they are evidence."""
-    conn.execute("DELETE FROM targets WHERE address = ?", (address.strip(),))
+    """Forget a target. Its snapshots and activity stay - they are evidence.
+
+    If the finder brought it in, its candidate row said `added` and kept saying
+    it: the Find tab went on labelling a wallet I had just removed as
+    "tracked", and hid the button to add it back. It is `dismissed` now -
+    seen, judged, let go - which is also what stops the finder offering it
+    again on the next sweep.
+    """
+    address = address.strip()
+    conn.execute("DELETE FROM targets WHERE address = ?", (address,))
+    conn.execute("UPDATE candidates SET status = 'dismissed' "
+                 "WHERE address = ? AND status = 'added'", (address,))
 
 
 def all_targets(conn: sqlite3.Connection) -> list[dict]:
