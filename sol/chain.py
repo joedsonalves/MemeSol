@@ -301,16 +301,33 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
     )
 
 
+#: The most signatures one `getSignaturesForAddress` call returns - how far
+#: behind a wallet can fall and still be caught up without a gap.
+BACKLOG = 1000
+
+
 def new_trades(url: str, wallet: str, since: str = "",
                max_transactions: int = 10,
-               min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str, str]:
-    """Everything the wallet has done since `since`, the newest signature, and
-    why the walk stopped early - empty when it did not.
+               min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str, str, int]:
+    """What the wallet did next after `since`: the trades, the signature to
+    resume from, why the walk stopped early (empty when it did not), and how
+    many transactions are still waiting behind this pass.
 
-    Bounded by `max_transactions` because a wallet that has been busy for an
-    hour should not produce a hundred calls in one cycle - the newest ones are
-    the only ones still worth copying anyway, so anything older than that
-    window is deliberately left behind.
+    **Nothing is left behind.** Each pass used to read only the ten newest
+    transactions and skip everything older - "the newest ones are the only
+    ones still worth copying". That is true of a buy and false of a sell. The
+    runner was off for eleven hours one morning; Found 3idd made two buys in
+    that time, and on restart they were beyond the ten newest, behind a stream
+    of fee-share transactions, and were never read. Had they been sells of a
+    position I hold, proportional mode would have kept that position forever,
+    following a target that had already left.
+
+    So a pass takes the *oldest* unread transactions, `max_transactions` at a
+    time, and the backlog drains in the order it happened, one pass per
+    cycle. A buy that comes out of it late is refused `too_late` by the
+    mirror, with its age on the record; a sell is still copied. Only a wallet
+    seen for the first time starts from its newest transactions, because its
+    history is not mine to copy.
 
     Inside the window, the cursor only moves past what was actually read. It
     used to jump to the newest signature whatever happened, and a
@@ -325,11 +342,17 @@ def new_trades(url: str, wallet: str, since: str = "",
     not understand, and the second one does not pass: it cost two days of two
     wallets before anyone looked. The caller logs it.
     """
-    rows = signatures(url, wallet, limit=max(max_transactions, 20), until=since)
+    if since:
+        rows = signatures(url, wallet, limit=BACKLOG, until=since)
+        ordered = list(reversed(rows))                 # oldest first
+    else:
+        rows = signatures(url, wallet, limit=max(max_transactions, 20))
+        ordered = list(reversed(rows[:max_transactions]))
     if not rows:
-        return [], since, ""
+        return [], since, "", 0
 
-    window = [r for r in reversed(rows[:max_transactions]) if r.get("signature")]
+    window = [r for r in ordered[:max_transactions] if r.get("signature")]
+    behind = max(0, len(ordered) - max_transactions)
     read, why = transactions(url, [r["signature"] for r in window
                                    if not r.get("err")])
 
@@ -349,7 +372,7 @@ def new_trades(url: str, wallet: str, since: str = "",
                 trades.append(trade)
         newest = signature
     trades.sort(key=lambda t: t.timestamp)
-    return trades, newest, stuck
+    return trades, newest, stuck, behind
 
 
 def cursor(conn: sqlite3.Connection, wallet: str) -> str:
@@ -391,12 +414,12 @@ def watch(conn: sqlite3.Connection, url: str, wallet: str,
           sol_price: float, max_transactions: int = 10,
           min_sol: float = MIN_TRADE_SOL) -> dict:
     """One wallet, one pass. Returns what it saw."""
-    trades, newest, stuck = new_trades(url, wallet, since=cursor(conn, wallet),
-                                       max_transactions=max_transactions,
-                                       min_sol=min_sol)
+    trades, newest, stuck, behind = new_trades(
+        url, wallet, since=cursor(conn, wallet),
+        max_transactions=max_transactions, min_sol=min_sol)
     written = sum(record(conn, t, sol_price) for t in trades)
     if newest:
         set_cursor(conn, wallet, newest)
     lag = (int(time.time()) - trades[-1].timestamp) if trades else None
     return {"wallet": wallet, "seen": len(trades), "new": written,
-            "newest_lag_sec": lag, "stuck": stuck}
+            "newest_lag_sec": lag, "stuck": stuck, "behind": behind}

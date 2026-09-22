@@ -109,7 +109,7 @@ def _feed(monkeypatch, sigs, fail=()):
 
 def test_a_clean_pass_moves_the_cursor_to_the_newest(monkeypatch):
     _feed(monkeypatch, ["s3", "s2", "s1"])
-    trades, cursor, _ = chain.new_trades("rpc", WALLET)
+    trades, cursor, _, _ = chain.new_trades("rpc", WALLET)
     assert [t.signature for t in trades] == ["s1", "s2", "s3"]
     assert cursor == "s3"
 
@@ -118,20 +118,20 @@ def test_a_transaction_that_could_not_be_read_is_not_skipped(monkeypatch):
     # The cursor jumped to the newest signature whatever happened, so a 429 on
     # one transaction lost that trade for good.
     _feed(monkeypatch, ["s3", "s2", "s1"], fail={"s2"})
-    trades, cursor, _ = chain.new_trades("rpc", WALLET)
+    trades, cursor, _, _ = chain.new_trades("rpc", WALLET)
     assert [t.signature for t in trades] == ["s1"]
     assert cursor == "s1"
 
     # The next pass, with the RPC recovered, picks up exactly what was missed.
     _feed(monkeypatch, ["s3", "s2", "s1"])
-    trades, cursor, _ = chain.new_trades("rpc", WALLET, since=cursor)
+    trades, cursor, _, _ = chain.new_trades("rpc", WALLET, since=cursor)
     assert [t.signature for t in trades] == ["s2", "s3"]
     assert cursor == "s3"
 
 
 def test_a_failure_on_the_oldest_leaves_the_cursor_where_it_was(monkeypatch):
     _feed(monkeypatch, ["s3", "s2", "s1", "s0"], fail={"s1"})
-    trades, cursor, _ = chain.new_trades("rpc", WALLET, since="s0")
+    trades, cursor, _, _ = chain.new_trades("rpc", WALLET, since="s0")
     assert trades == []
     assert cursor == "s0"
 
@@ -152,7 +152,7 @@ def test_the_reader_asks_for_version_1_transactions(monkeypatch):
 
 def test_why_the_walk_stopped_is_returned(monkeypatch):
     _feed(monkeypatch, ["s3", "s2", "s1"], fail={"s2"})
-    _, cursor, stuck = chain.new_trades("rpc", WALLET)
+    _, cursor, stuck, _ = chain.new_trades("rpc", WALLET)
     assert cursor == "s1"
     assert "s2" in stuck and "429" in stuck
 
@@ -279,3 +279,36 @@ def test_a_batch_that_fails_outright_reads_nothing(monkeypatch):
     monkeypatch.setattr(chain, "_post", post)
     read, why = chain.transactions("rpc", ["a", "b"])
     assert read == {} and "429" in why
+
+
+
+# --- a backlog drains in order ----------------------------------------------------
+
+def test_a_backlog_is_read_oldest_first_and_nothing_is_skipped(monkeypatch):
+    # The runner was off for eleven hours; two buys sat behind a stream of
+    # fee-share transactions and the ten-newest window never reached them.
+    sigs = [f"s{i}" for i in range(25, 0, -1)] + ["s0"]      # newest first
+    _feed(monkeypatch, sigs)
+    seen, cursor = [], "s0"
+    for _ in range(3):
+        trades, cursor, _, behind = chain.new_trades("rpc", WALLET, since=cursor)
+        seen += [t.signature for t in trades]
+    assert seen == [f"s{i}" for i in range(1, 26)]
+    assert behind == 0
+
+
+def test_the_first_pass_says_how_far_behind_it_is(monkeypatch):
+    sigs = [f"s{i}" for i in range(25, 0, -1)] + ["s0"]
+    _feed(monkeypatch, sigs)
+    trades, cursor, _, behind = chain.new_trades("rpc", WALLET, since="s0")
+    assert [t.signature for t in trades][0] == "s1"
+    assert (cursor, behind) == ("s10", 15)
+
+
+def test_a_wallet_seen_for_the_first_time_starts_from_now(monkeypatch):
+    # Its history is not mine to copy.
+    sigs = [f"s{i}" for i in range(25, 0, -1)]
+    _feed(monkeypatch, sigs)
+    trades, cursor, _, _ = chain.new_trades("rpc", WALLET)
+    assert cursor == "s25"
+    assert [t.signature for t in trades] == [f"s{i}" for i in range(16, 26)]
