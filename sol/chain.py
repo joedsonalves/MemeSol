@@ -60,6 +60,17 @@ DUST = 1e-9
 #: had me copying somebody else's airdrop with a real ticket.
 MIN_TRADE_SOL = 0.005
 
+#: The newest transaction format this reader asks for.
+#:
+#: It was 0, and Solana moved on: a transaction built in the version 1 format
+#: comes back as an error, `-32015 Transaction version (1) is not supported by
+#: the requesting client`, not as a transaction. Two of my three targets sign
+#: v1 transactions. For two days the reader skipped every one of them in
+#: silence - BJu6 made hundreds of trades and not one was recorded - and after
+#: the cursor learned to stop at an unread transaction, it stopped there for
+#: good. The parsed shape of v1 is the one `parse_trade` already reads.
+MAX_TX_VERSION = 1
+
 
 @dataclass(frozen=True)
 class Trade:
@@ -112,7 +123,7 @@ def signatures(url: str, wallet: str, limit: int = 20,
 
 def transaction(url: str, signature: str) -> dict | None:
     return _rpc(url, "getTransaction", [signature, {
-        "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
+        "encoding": "jsonParsed", "maxSupportedTransactionVersion": MAX_TX_VERSION}])
 
 
 def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade | None:
@@ -193,8 +204,9 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL) -> Trade 
 
 def new_trades(url: str, wallet: str, since: str = "",
                max_transactions: int = 10,
-               min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str]:
-    """Everything the wallet has done since `since`, and the newest signature.
+               min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str, str]:
+    """Everything the wallet has done since `since`, the newest signature, and
+    why the walk stopped early - empty when it did not.
 
     Bounded by `max_transactions` because a wallet that has been busy for an
     hour should not produce a hundred calls in one cycle - the newest ones are
@@ -208,12 +220,18 @@ def new_trades(url: str, wallet: str, since: str = "",
     the target's that I would never see. The window is now walked oldest
     first and the walk stops at the first read that fails, leaving the cursor
     just before it for the next pass.
+
+    **Why it stopped is returned, never swallowed.** A transaction that cannot
+    be read is either a throttle that will pass or a format this reader does
+    not understand, and the second one does not pass: it cost two days of two
+    wallets before anyone looked. The caller logs it.
     """
     rows = signatures(url, wallet, limit=max(max_transactions, 20), until=since)
     if not rows:
-        return [], since
+        return [], since, ""
 
     newest = since
+    stuck = ""
     trades: list[Trade] = []
     for row in reversed(rows[:max_transactions]):
         signature = row.get("signature")
@@ -222,14 +240,16 @@ def new_trades(url: str, wallet: str, since: str = "",
         if not row.get("err"):
             try:
                 tx = transaction(url, signature)
-            except MemeSolError:
-                break          # not read, so not passed: the next pass retries it
+            except MemeSolError as exc:
+                # Not read, so not passed: the next pass retries it.
+                stuck = f"stopped before {signature[:8]}: {exc}"[:300]
+                break
             trade = parse_trade(tx, wallet, min_sol=min_sol) if tx else None
             if trade:
                 trades.append(trade)
         newest = signature
     trades.sort(key=lambda t: t.timestamp)
-    return trades, newest
+    return trades, newest, stuck
 
 
 def cursor(conn: sqlite3.Connection, wallet: str) -> str:
@@ -270,12 +290,12 @@ def watch(conn: sqlite3.Connection, url: str, wallet: str,
           sol_price: float, max_transactions: int = 10,
           min_sol: float = MIN_TRADE_SOL) -> dict:
     """One wallet, one pass. Returns what it saw."""
-    trades, newest = new_trades(url, wallet, since=cursor(conn, wallet),
-                                max_transactions=max_transactions,
-                                min_sol=min_sol)
+    trades, newest, stuck = new_trades(url, wallet, since=cursor(conn, wallet),
+                                       max_transactions=max_transactions,
+                                       min_sol=min_sol)
     written = sum(record(conn, t, sol_price) for t in trades)
     if newest:
         set_cursor(conn, wallet, newest)
     lag = (int(time.time()) - trades[-1].timestamp) if trades else None
     return {"wallet": wallet, "seen": len(trades), "new": written,
-            "newest_lag_sec": lag}
+            "newest_lag_sec": lag, "stuck": stuck}
