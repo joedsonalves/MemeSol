@@ -317,37 +317,23 @@ def created_tokens(wallet: str) -> dict:
     return payload
 
 
-def stats_many(wallets_: list[str], period: str = "7d") -> dict[str, dict]:
-    """Trading statistics for several wallets in ONE call.
-
-    `--wallet` is repeatable on this route, which is the difference between
-    ten targets costing ten calls and costing one. Keyed by address on the way
-    out so callers never have to match rows to inputs by position.
-    """
-    if not wallets_:
-        return {}
-    args = ["portfolio", "stats", "--chain", config.CHAIN, "--period", period]
-    for address in wallets_:
-        args += ["--wallet", address]
-    payload = run(*args, timeout=90)
-    if isinstance(payload, dict):
-        if payload.get("wallet_address"):
-            payload = [payload]          # a single wallet comes back bare
-        else:
-            payload = payload.get("list") or payload.get("data") or []
-    if not isinstance(payload, list):
-        raise BadResponse("portfolio stats: expected a list")
-    return {row.get("wallet_address"): row for row in payload
-            if isinstance(row, dict) and row.get("wallet_address")}
-
-
 def stats(wallet: str, period: str = "7d") -> dict:
+    """One wallet's trading statistics. One wallet per call - it does not batch.
+
+    The CLI accepts `--wallet` repeated and the help says "supports multiple
+    wallets", but the answer is the first wallet's stats alone. So the answer
+    is checked against the question: stats filed under the wrong address would
+    be worse than none.
+    """
     payload = run("portfolio", "stats", "--chain", config.CHAIN,
                   "--wallet", wallet, "--period", period)
     if isinstance(payload, list):
         payload = payload[0] if payload else {}
     if not isinstance(payload, dict):
         raise BadResponse("stats: expected an object")
+    answered = payload.get("wallet_address")
+    if answered and answered != wallet:
+        raise BadResponse(f"stats: asked for {wallet[:6]}, got {answered[:6]}")
     return payload
 
 
