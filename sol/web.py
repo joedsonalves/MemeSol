@@ -167,10 +167,14 @@ def state(conn: sqlite3.Connection) -> dict:
         row["envelope"] = mimic.envelope(conn, row)
         source = wallets.get(conn, row["source_address"] or "") or {}
         row["target_bag_pct"] = target_bag_pct(conn, row)
+        # The big-bag rule is a tag beside the name, not more words in the
+        # line under it: that line does not wrap in a table cell, and the
+        # sentence pushed the sell buttons off the right edge of the page.
+        row["bag_note"] = exits.bag_note(s, source.get("mirror_mode", ""),
+                                         row["target_bag_pct"])
         row["watching"] = exits.watching(
             row, s, mode=source.get("mirror_mode", ""),
-            source=source.get("label") or (row["source_address"] or "")[:6],
-            bag_pct=row["target_bag_pct"])
+            source=source.get("label") or (row["source_address"] or "")[:6])
     return {
         "capital": positions.capital(conn, float(s.bankroll_usd)),
         "live": live,
@@ -285,6 +289,13 @@ PAGE = r"""<!doctype html>
   .chip.down { border-color:var(--down); color:var(--down); }
   .chip .info { width:12px; height:12px; margin-left:3px; border:none; }
   .tag.armed { color:var(--accent); border-color:var(--accent); }
+  .tag.warn { color:var(--warn); border-color:var(--warn); cursor:help; }
+  /* The line under a token is prose; it wraps rather than widening the column. */
+  td .sub { white-space:normal; max-width:340px; font-size:11px; line-height:1.35;
+            margin-top:3px; }
+  /* Sell buttons stay on one line; a squeezed table used to stack them. */
+  td.actions { white-space:nowrap; }
+  td.actions button { margin-left:4px; }
   .scroll { overflow-x:auto; }
   form.settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
                   gap:12px; }
@@ -618,7 +629,9 @@ function renderPositions() {
         + tokenLinks(p.token_address)
         + (armed ? '<span class="tag armed">trailing</span>' : '')
         + (p.paper ? '<span class="tag">paper</span>' : '')
-        + '<div class="dim">' + esc(exit) + esc(timestop) + esc(envelope) + '</div></td>'
+        + (p.bag_note ? '<span class="tag warn" title="' + esc(p.bag_note) + '">'
+            + 'all out on 1st sell</span>' : '')
+        + '<div class="dim sub">' + esc(exit) + esc(timestop) + esc(envelope) + '</div></td>'
       + '<td>' + qty(p.qty) + '</td>'
       + '<td>' + Number(p.entry_price).toPrecision(4) + '</td>'
       + '<td>' + Number(p.price_now).toPrecision(4) + '</td>'
@@ -629,7 +642,7 @@ function renderPositions() {
       + '<td class="dim">' + usd(p.fees_usd || 0) + '</td>'
       + '<td class="dim">' + ago(p.opened_at) + '<div class="dim">'
         + (p.source_address ? 'from ' + short(p.source_address) : '') + '</div></td>'
-      + '<td class="row">'
+      + '<td class="actions">'
         + [25, 50, 75].map(n => '<button class="ghost" onclick="sell(' + p.id + ',' + n
             + ',\'' + esc(p.symbol || 'this') + '\')">' + n + '%</button>').join("")
         + '<button class="sell" onclick="sell(' + p.id + ',100,\''
