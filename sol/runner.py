@@ -201,6 +201,14 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
                         f"{result['newest_lag_sec']}s old")
         if result.get("stuck"):
             _report_stuck(target["address"], name, result["stuck"])
+        if result.get("behind"):
+            # Once a minute while it drains - the count changes every pass,
+            # so a same-line throttle would print it every cycle.
+            key = ("behind", target["address"])
+            if time.time() - _paced.get(key, 0.0) >= 60:
+                _paced[key] = time.time()
+                log(f"  ~ {name}: catching up, {result['behind']} "
+                    f"transaction(s) still to read in order")
     return seen
 
 

@@ -169,9 +169,12 @@ def report(label: str, result: dict) -> None:
     if missed:
         print("   missed:")
         for trade, _ in missed[-12:]:
-            print(f"     {ago(time.time() - trade.timestamp):>4} ago  {trade.side:4}  "
-                  f"{trade.mint[:8]}  {trade.sol_spent:8.3f} SOL"
-                  + (f"  {trade.fraction * 100:5.1f}%" if trade.fraction is not None else ""))
+            when = time.strftime("%m-%d %H:%M", time.localtime(trade.timestamp))
+            print(f"     {when}  {trade.side:4}  {trade.mint[:8]}  "
+                  f"{trade.sol_spent:8.3f} SOL"
+                  + (f"  {trade.fraction * 100:5.1f}%" if trade.fraction is not None
+                     else "   new  ")
+                  + f"  tx {trade.signature[:12]}")
         if len(missed) > 12:
             print(f"     ... and {len(missed) - 12} more")
 
