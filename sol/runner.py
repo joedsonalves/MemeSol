@@ -141,7 +141,7 @@ def run_triggers(conn: sqlite3.Connection, s: Any) -> list[str]:
         before = positions.get(conn, order.position_id)
         try:
             trade.sell(conn, order.position_id, s, reason=order.reason,
-                       percent=order.percent)
+                       percent=order.percent, fraction=order.fraction)
         except MemeSolError as exc:
             log(f"  ! could not copy the sell on #{order.position_id}: {exc}")
             continue

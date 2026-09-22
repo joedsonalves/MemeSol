@@ -108,3 +108,20 @@ def test_a_copied_sell_returns_its_cash_net_of_the_fee(monkeypatch, conn):
     after = positions.get(conn, pid)
     net = after["proceeds_usd"] - (after["fees_usd"] - 0.5)
     assert after["envelope_free_usd"] == pytest.approx(net)
+
+
+def test_a_copied_paper_sell_takes_the_exact_fraction(monkeypatch, conn):
+    # The target sold 2.4%; the rounded percentage sold 2%, a sixth too little,
+    # and each later partial sell compounded the drift.
+    market(monkeypatch, price=1.0, liquidity=1e12)
+    s = make_settings(fee_pct=0)
+    pid = buy(conn, s)
+    held = positions.get(conn, pid)["qty"]
+    trade.sell(conn, pid, s, reason="target_sold", percent=2, fraction=0.024)
+    assert positions.get(conn, pid)["qty"] == pytest.approx(held * 0.976)
+
+
+def test_the_order_carries_both_the_rounded_and_the_exact_share():
+    event = {"fraction": 0.024, "tx_hash": "tx", "symbol": "X"}
+    order, _ = mimic.sell_order(None, event, {"id": 1}, "proportional")
+    assert (order.percent, order.fraction) == (2, 0.024)

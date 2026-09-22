@@ -55,10 +55,13 @@ EXIT_FRACTION = 0.985
 @dataclass(frozen=True)
 class SellOrder:
     position_id: int
-    percent: int            # of what I currently hold
+    percent: int            # of what I currently hold, for GMGN's --percent
     reason: str
     detail: str
     tx_hash: str = ""
+    #: The exact share, which `percent` rounds. Paper sells this; live has to
+    #: round because the swap takes a whole percentage.
+    fraction: float | None = None
 
 
 @dataclass(frozen=True)
@@ -120,18 +123,18 @@ def sell_order(conn: sqlite3.Connection, event: dict, position: dict,
             return None, ""          # follow_exit only copies the full exit
         return SellOrder(position["id"], 100, "target_exited",
                          f"the target left {event['symbol'] or 'the token'} "
-                         f"completely", event["tx_hash"]), ""
+                         f"completely", event["tx_hash"], 1.0), ""
 
     # proportional
     if leaving:
         return SellOrder(position["id"], 100, "target_exited",
                          f"the target sold {fraction * 100:.0f}% - treating that "
-                         f"as the exit", event["tx_hash"]), ""
+                         f"as the exit", event["tx_hash"], 1.0), ""
     if fraction < MIN_FRACTION:
         return None, f"{fraction * 100:.2f}% is dust"
     return SellOrder(position["id"], max(1, round(fraction * 100)), "target_sold",
-                     f"the target sold {fraction * 100:.0f}% of its holding",
-                     event["tx_hash"]), ""
+                     f"the target sold {fraction * 100:.1f}% of its holding",
+                     event["tx_hash"], fraction), ""
 
 
 def add_order(conn: sqlite3.Connection, event: dict, position: dict,
