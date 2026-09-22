@@ -62,6 +62,16 @@ def stopwin_reached(position: dict, s: Any) -> tuple[bool, str]:
     return False, ""
 
 
+def bag_note(s: Any, mode: str, bag_pct: float | None) -> str:
+    """The big-bag rule, in words, when it is armed on a position; else empty."""
+    if not (s.big_bag_exit_pct and mode in ("proportional", "follow_exit")):
+        return ""
+    if bag_pct is None or bag_pct <= s.big_bag_exit_pct:
+        return ""
+    return (f"its bag is {bag_pct:.0f}% of the liquidity - "
+            f"all out on its first sell")
+
+
 def watching(position: dict, s: Any, mode: str = "", source: str = "",
              bag_pct: float | None = None) -> str:
     """What will take this position out, in words, for the dashboard.
@@ -85,10 +95,9 @@ def watching(position: dict, s: Any, mode: str = "", source: str = "",
             parts.append(f"stop-win at +${s.stopwin_usd:g}")
     if s.stoploss_pct:
         parts.append(f"stop-loss at -{abs(s.stoploss_pct):g}%")
-    if s.big_bag_exit_pct and mode in ("proportional", "follow_exit") \
-            and bag_pct is not None and bag_pct > s.big_bag_exit_pct:
-        parts.append(f"its bag is {bag_pct:.0f}% of the liquidity - "
-                     f"all out on its first sell")
+    note = bag_note(s, mode, bag_pct)
+    if note:
+        parts.append(note)
     if mode == "proportional":
         parts.insert(0, f"copying {who}'s sells")
     elif mode == "follow_exit":
