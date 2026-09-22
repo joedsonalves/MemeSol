@@ -38,20 +38,30 @@ def ran(monkeypatch):
     return calls, stage
 
 
-def test_a_full_hourly_ceiling_does_not_stop_the_chain_or_the_exits(conn, monkeypatch, ran):
-    # Pricing ran first and hit the local ceiling; the single try around the
+def test_a_full_hourly_ceiling_does_not_stop_the_rest_of_the_cycle(conn, monkeypatch, ran):
+    # The first GMGN stage hit the local ceiling and the single try around the
     # whole cycle ended it there, every cycle, for the rest of the hour.
     calls, stage = ran
+    monkeypatch.setattr(runner, "price_positions", stage("price"))
+    monkeypatch.setattr(runner, "run_triggers",
+                        stage("triggers", raises=RateLimited("local rate budget is empty")))
+    runner.cycle(conn)
+    assert calls == ["price", "chain", "exits", "triggers", "poll", "find"]
+
+
+def test_a_price_feed_outage_does_not_stop_the_cycle(conn, monkeypatch, ran):
+    calls, stage = ran
     monkeypatch.setattr(runner, "price_positions",
-                        stage("price", raises=RateLimited("local rate budget is empty")))
+                        stage("price", raises=MemeSolError("Jupiter: HTTP 503")))
     runner.cycle(conn)
     assert calls == ["price", "chain", "exits", "triggers", "poll", "find"]
 
 
 def test_the_heartbeat_still_carries_the_refusal(conn, monkeypatch, ran):
     calls, stage = ran
-    monkeypatch.setattr(runner, "price_positions",
-                        stage("price", raises=RateLimited("local rate budget is empty")))
+    monkeypatch.setattr(runner, "price_positions", stage("price"))
+    monkeypatch.setattr(runner, "poll_targets",
+                        stage("poll", raises=RateLimited("local rate budget is empty")))
     runner.cycle(conn)
     beat = store.row(conn, "SELECT * FROM heartbeat")
     assert "local rate budget" in beat["last_error"]
@@ -69,8 +79,9 @@ def test_a_failed_stage_does_not_hide_the_ones_after_it(conn, monkeypatch, ran):
 def test_the_refusal_is_logged_once_a_minute_not_once_a_cycle(conn, monkeypatch, ran, tmp_path):
     # 4,399 lines of "rate limited, waiting 0s" in one log.
     calls, stage = ran
-    monkeypatch.setattr(runner, "price_positions",
-                        stage("price", raises=RateLimited("local rate budget is empty")))
+    monkeypatch.setattr(runner, "price_positions", stage("price"))
+    monkeypatch.setattr(runner, "poll_targets",
+                        stage("poll", raises=RateLimited("local rate budget is empty")))
     for _ in range(5):
         runner.cycle(conn)
     lines = (tmp_path / "runner.log").read_text(encoding="utf-8").splitlines()

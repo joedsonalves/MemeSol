@@ -367,6 +367,7 @@ MIGRATIONS = (
     ("target_stats", "avg_hold_sec", "REAL NOT NULL DEFAULT 0"),
     ("target_stats", "native_balance", "REAL NOT NULL DEFAULT 0"),
     ("target_stats", "tags", "TEXT NOT NULL DEFAULT ''"),
+    ("positions", "suspect_price", "REAL NOT NULL DEFAULT 0"),
 )
 
 

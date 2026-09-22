@@ -1,0 +1,130 @@
+"""Prices come from Jupiter now; each rule here was learned by a feed lying."""
+
+from __future__ import annotations
+
+import pytest
+
+from sol import gmgn, positions, prices, runner, store, trade
+from sol.errors import MemeSolError
+from sol.mirror import Trigger
+from sol.settings import FIELDS, Settings
+
+TOKEN = "AtcYMQbuqYuwxC3nfCm6yFMiYH9SJLJYYpBcE3jjpump"
+
+
+def make_settings(**overrides):
+    values = {f.key: f.default for f in FIELDS}
+    values.update({k.upper(): v for k, v in overrides.items()})
+    return Settings(values)
+
+
+@pytest.fixture(autouse=True)
+def no_gmgn(monkeypatch):
+    """Pricing must not reach GMGN at all. Any call here is a failure."""
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"GMGN was called: {args}")
+    monkeypatch.setattr(gmgn, "run", refuse)
+
+
+@pytest.fixture()
+def conn():
+    connection = store.connect(":memory:")
+    yield connection
+    connection.close()
+
+
+def feed(monkeypatch, answers):
+    """Stub Jupiter. `answers` is a list of {mint: price}, one per call."""
+    calls = []
+
+    def get(url, timeout=20):
+        calls.append(url)
+        table = answers[min(len(calls), len(answers)) - 1]
+        return {m: {"usdPrice": p, "liquidity": 20000, "blockId": len(calls)}
+                for m, p in table.items()}
+
+    monkeypatch.setattr(prices, "_get", get)
+    return calls
+
+
+def test_a_mint_with_no_price_is_absent_not_zero(monkeypatch):
+    # A zero reads as -100% and fires every stop-loss at once.
+    feed(monkeypatch, [{"A": 0, "B": "1.5"}])
+    found = prices.fetch(["A", "B"])
+    assert "A" not in found
+    assert found["B"].price == 1.5
+
+
+def test_fifty_mints_per_call(monkeypatch):
+    calls = feed(monkeypatch, [{}])
+    prices.fetch(f"M{i}" for i in range(120))
+    assert len(calls) == 3
+
+
+def test_one_unknown_mint_raises_rather_than_returning_zero(monkeypatch):
+    feed(monkeypatch, [{}])
+    with pytest.raises(MemeSolError):
+        prices.price_of("nothing")
+
+
+@pytest.mark.parametrize("last,price,suspect,expected", [
+    (1.0, 1.5, 0, True),        # ordinary movement
+    (1.0, 15.8, 0, False),      # first sighting of a 15.8x: hold
+    (1.0, 15.8, 16.0, True),    # the second reading agrees: act
+    (1.0, 1.0, 15.8, True),     # it came back down: the spike was fiction
+    (1.0, 0.2, 0, False),       # a collapse waits for a second reading too
+    (0.0, 5.0, 0, True),        # nothing to compare against
+])
+def test_a_violent_tick_waits_for_a_second_reading(last, price, suspect, expected):
+    assert prices.confirmed(last, price, suspect) is expected
+
+
+def open_one(conn, price=1.0, token=TOKEN):
+    return positions.open_position(conn, token_address=token, symbol="avatar",
+                                   qty=50, entry_price=price, entry_cost_usd=50)
+
+
+def test_every_open_position_is_priced_in_one_call(monkeypatch, conn):
+    open_one(conn, token="A")
+    open_one(conn, token="B")
+    calls = feed(monkeypatch, [{"A": 1.1, "B": 0.9}])
+    assert runner.price_positions(conn, make_settings()) == 2
+    assert len(calls) == 1
+
+
+def test_a_fake_spike_never_becomes_the_price(monkeypatch, conn):
+    # A nine-second 15.8x once read as 566,639x in the sibling project.
+    pid = open_one(conn)
+    feed(monkeypatch, [{TOKEN: 15.8}, {TOKEN: 1.02}])
+    runner.price_positions(conn, make_settings())
+    assert positions.get(conn, pid)["last_price"] == 1.0
+    runner.price_positions(conn, make_settings())
+    after = positions.get(conn, pid)
+    assert after["last_price"] == 1.02
+    assert after["suspect_price"] == 0
+
+
+def test_a_real_move_is_acted_on_one_tick_later(monkeypatch, conn):
+    pid = open_one(conn)
+    feed(monkeypatch, [{TOKEN: 4.0}, {TOKEN: 4.2}])
+    runner.price_positions(conn, make_settings())
+    runner.price_positions(conn, make_settings())
+    assert positions.get(conn, pid)["last_price"] == 4.2
+
+
+def test_a_paper_entry_is_priced_by_the_feed_that_prices_its_exits(monkeypatch, conn):
+    feed(monkeypatch, [{TOKEN: 2.0}])
+    trigger = Trigger(address="T", tx_hash="tx", token_address=TOKEN,
+                      symbol="avatar", target_price=1.9, target_cost_usd=300,
+                      signal_at=store.now(), ticket_usd=50, mode="proportional")
+    pid = trade.buy(conn, trigger, make_settings(slippage_pct=0))
+    assert positions.get(conn, pid)["entry_price"] == pytest.approx(2.0)
+
+
+def test_a_token_the_feed_cannot_price_is_not_entered(monkeypatch, conn):
+    feed(monkeypatch, [{}])
+    trigger = Trigger(address="T", tx_hash="tx", token_address=TOKEN,
+                      symbol="avatar", target_price=1.9, target_cost_usd=300,
+                      signal_at=store.now(), ticket_usd=50, mode="proportional")
+    assert trade.buy(conn, trigger, make_settings()) is None
+    assert store.row(conn, "SELECT reason FROM skips")["reason"] == "no_price"

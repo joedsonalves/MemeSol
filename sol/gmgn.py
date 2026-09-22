@@ -388,27 +388,6 @@ def price_of(address: str) -> float:
 
 # --- trading -------------------------------------------------------------
 
-#: (price, fetched_at) - the chain reports SOL, the gates are written in USD,
-#: and re-asking for the same number every cycle is the definition of waste.
-_sol_price: tuple[float, float] = (0.0, 0.0)
-
-
-def sol_price(ttl_sec: int = 300) -> float:
-    """The SOL price in USD, cached. Raises only if it has never been read."""
-    global _sol_price
-    price, fetched = _sol_price
-    if price and (time.time() - fetched) < ttl_sec:
-        return price
-    try:
-        price = price_of(SOL_MINT)
-        _sol_price = (price, time.time())
-        return price
-    except MemeSolError:
-        if price:
-            return price      # a stale price beats no price
-        raise
-
-
 def to_lamports(sol: float) -> int:
     return int(round(sol * 10 ** SOL_DECIMALS))
 

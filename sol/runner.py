@@ -25,7 +25,7 @@ import time
 from typing import Any
 
 from . import (budget, chain, config, exits, find, gmgn, mimic, mirror,
-               positions, settings, store, trade, wallets)
+               positions, prices, settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
 #: When each kind of read last happened, per target, in-process. Kept out of
@@ -72,49 +72,35 @@ def log(message: str) -> None:
         pass
 
 
-#: Kept back from the hourly ceiling for what is neither polling nor pricing:
-#: the SOL price, the finder, a safety check before a buy, an audit by hand.
-RESERVE = 0.10
-
-
-def price_every(s: Any, open_count: int, targets: int) -> float:
-    """Seconds between pricing sweeps, so that pricing fits the hourly ceiling.
-
-    Pricing was once per cycle, one `token info` per open position, and a
-    cycle is eight seconds: two positions made 900 calls an hour against a
-    ceiling of 250. The ceiling filled in a quarter of an hour and everything
-    else waited for the next one. `PRICE_POLL_SEC` is still the fastest it
-    will go; it now also goes no faster than what polling leaves over.
-    """
-    base = float(s.price_poll_sec or 0)
-    ceiling = int(s.max_calls_per_hour or 0)
-    if not s.auto_pace or not ceiling or open_count <= 0:
-        return base
-    left = ceiling * (1 - RESERVE) - pace(s, targets)["budgeted"]
-    left = max(left, ceiling * 0.10)       # never starve the exits entirely
-    return max(base, open_count * 3600 / left)
-
-
 def price_positions(conn: sqlite3.Connection, s: Any = None,
                     force: bool = False) -> int:
-    """Re-price open positions. A price that cannot be read is left alone."""
+    """Re-price every open position in one Jupiter call, every cycle.
+
+    This was one GMGN `token info` per position per cycle - 900 calls an hour
+    for two positions against a ceiling of 250 - and then a sweep a minute
+    once it was paced to fit. Jupiter prices fifty mints in one free call, so
+    the exits see a price every cycle again and GMGN is kept for what only
+    GMGN knows.
+
+    A mint Jupiter has no price for keeps its last one: stale beats zero, and
+    the exit engine holds on a price it does not have. A move of 3x or more is
+    held one tick for a second reading (`prices.confirmed`).
+    """
     open_ = positions.open_positions(conn)
     if not open_:
         return 0
-    if s is not None and not force:
-        every = price_every(s, len(open_), len(wallets.active_targets(conn)))
-        if time.time() - _last.get(("*", "price"), 0.0) < every:
-            return 0
-    _last[("*", "price")] = time.time()
+    quotes = prices.fetch(p["token_address"] for p in open_)
     priced = 0
     for position in open_:
-        try:
-            positions.set_price(conn, position["id"], gmgn.price_of(position["token_address"]))
-            priced += 1
-        except RateLimited:
-            raise
-        except MemeSolError:
-            continue    # stale beats zero; the engine holds on a missing price
+        quote = quotes.get(position["token_address"])
+        if quote is None:
+            continue
+        if not prices.confirmed(position["last_price"] or 0, quote.price,
+                                position["suspect_price"] or 0):
+            positions.hold_suspect(conn, position["id"], quote.price)
+            continue
+        positions.set_price(conn, position["id"], quote.price)
+        priced += 1
     return priced
 
 
@@ -191,11 +177,11 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
 
     This replaces the per-wallet GMGN activity poll, which is what made a
     second target expensive and a tenth one impossible. One free RPC call per
-    wallet, and the only GMGN call involved is a SOL price cached for minutes.
+    wallet, and the SOL price it needs comes from Jupiter, cached for minutes.
     """
     url = s.rpc_url or chain.DEFAULT_RPC
     try:
-        price = gmgn.sol_price(int(s.sol_price_ttl_sec or 300))
+        price = prices.sol_price(int(s.sol_price_ttl_sec or 300))
     except MemeSolError:
         price = 0.0          # record the trade; the USD gate will see 0 and skip
 
@@ -339,8 +325,24 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
 
 
 def _price(conn: sqlite3.Connection, s: Any, force: bool) -> list[str]:
-    price_positions(conn, s, force=force)
+    try:
+        price_positions(conn, s, force=force)
+    except MemeSolError as exc:
+        # The feed being down is not an error in my cycle, and every cycle
+        # saying so would bury the log. The positions keep their last price.
+        _now_and_then("price-feed", f"  ! price feed: {exc} - positions keep "
+                                    "their last price")
     return []
+
+
+def _now_and_then(key: str, line: str, every: float = 300.0) -> None:
+    """Log a line, but the same line at most once per `every` seconds."""
+    now = time.time()
+    last_line, last_at = _paced.get(("say", key), ("", 0.0))
+    if line == last_line and now - last_at < every:
+        return
+    _paced[("say", key)] = (line, now)
+    log(line)
 
 
 def _find(conn: sqlite3.Connection, s: Any) -> list[str]:
