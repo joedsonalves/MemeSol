@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from sol import runner
+import pytest
+
+from sol import gmgn, runner
+from sol.errors import BadResponse
 from sol.settings import FIELDS, Settings
 
 
@@ -15,7 +18,7 @@ def make_settings(**overrides):
 def calls_per_hour(pace: dict, targets: int, watching_chain: bool = True) -> float:
     """GMGN calls per hour. Activity only counts when GMGN is doing the watching -
     the chain is a different budget entirely."""
-    total = targets * 3600 / pace["holdings"] + 3600 / pace["stats"]
+    total = targets * (3600 / pace["holdings"] + 3600 / pace["stats"])
     if not watching_chain:
         total += targets * 3600 / pace["activity"]
     return total
@@ -69,10 +72,13 @@ def test_the_ceiling_is_not_spent_entirely_on_polling():
                           watching_chain=False) <= 250 * 0.7
 
 
-def test_stats_does_not_scale_with_targets():
-    # It is one batched call however many wallets are being followed.
+def test_stats_is_paid_for_per_target():
+    # It was counted as one batched call for everyone. GMGN answers a batch
+    # with the first wallet only, so it is one call per target like holdings,
+    # and it has to stretch like holdings.
     s = make_settings(max_calls_per_hour=250)
-    assert runner.pace(s, 20)["stats"] == s.stats_poll_sec
+    assert runner.pace(s, 20)["stats"] > s.stats_poll_sec
+    assert calls_per_hour(runner.pace(s, 20), 20) <= 250
 
 
 def test_auto_pace_off_leaves_the_intervals_alone():
@@ -83,3 +89,13 @@ def test_auto_pace_off_leaves_the_intervals_alone():
 def test_no_ceiling_means_no_stretching():
     s = make_settings(max_calls_per_hour=0, watch_chain=False)
     assert runner.pace(s, 50)["fitted"] is False
+
+
+def test_stats_filed_under_the_wrong_wallet_is_refused(monkeypatch):
+    # Asked for seven wallets at once, GMGN answered for the first one. The
+    # answer is now checked against the question.
+    first = "83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN"
+    monkeypatch.setattr(gmgn, "run", lambda *a, **k: {"wallet_address": first})
+    assert gmgn.stats(first)["wallet_address"] == first
+    with pytest.raises(BadResponse):
+        gmgn.stats("3idduYUkGUHjsm8EW2aESnHtvfqcTkHLCD1hi7r24i4V")

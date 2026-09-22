@@ -193,9 +193,12 @@ def pace(s: Any, targets: int) -> dict:
     Rather than make that my problem to remember, the intervals stretch: the
     ceiling is shared out in proportion to what each read is worth, and
     activity gets the largest share because it is the read that decides how
-    late I am to a trade. Holdings are batched into nothing here - they are
-    still one call per wallet - so they cost the most per target and stretch
-    the most.
+    late I am to a trade. Holdings and stats are both one call per wallet, so
+    both stretch with the number of targets.
+
+    Stats used to be counted once for everyone, on the belief that
+    `portfolio stats` batched. It does not: asked for seven wallets, GMGN
+    answers for the first one only. See `poll_targets`.
     """
     base = {"activity": float(s.poll_sec), "holdings": float(s.holdings_poll_sec),
             "stats": float(s.stats_poll_sec)}
@@ -206,9 +209,8 @@ def pace(s: Any, targets: int) -> dict:
     # Leave a third of the ceiling for everything that is not target polling:
     # position pricing, the finder, an audit I might start by hand.
     allowance = ceiling * 0.66
-    # Per hour, at the configured intervals: activity and holdings cost one
-    # call per target each; stats is now a single batched call for all of them.
-    per_hour = (targets * 3600 / base["holdings"] + 3600 / base["stats"])
+    # Per hour, at the configured intervals: every read is one call per target.
+    per_hour = targets * (3600 / base["holdings"] + 3600 / base["stats"])
     if not s.watch_chain:
         # Only when GMGN is the one watching - the chain is free and is not
         # counted against this ceiling at all.
@@ -220,7 +222,7 @@ def pace(s: Any, targets: int) -> dict:
     return {
         "activity": base["activity"] * stretch,
         "holdings": base["holdings"] * stretch,
-        "stats": base["stats"],          # already one call however many targets
+        "stats": base["stats"] * stretch,
         "fitted": True,
         "stretch": stretch,
         "budgeted": allowance,
@@ -251,27 +253,18 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
             f"calls/hour ({slowed})")
         _paced["warned"] = True
 
-    # Profitability is one batched call for every target, so it is decided
-    # once rather than per wallet.
-    due_stats = [t["address"] for t in active
-                 if _due(t["address"], "stats", every["stats"], now, force)]
-    if due_stats:
-        try:
-            tracker.snapshot_stats_many(conn, due_stats, period="7d")
-            for address in due_stats:
-                _last[(address, "stats")] = now
-        except RateLimited:
-            raise
-        except MemeSolError as exc:
-            log(f"  ! could not read stats for {len(due_stats)} target(s): {exc}")
-
     for target in active:
         address = target["address"]
+        # Stats is one call per wallet. It was batched - `--wallet` is
+        # repeatable on that route - but GMGN answers a batch with the first
+        # wallet only, bare, and the rest were dropped without an error. For
+        # two days every target after the first showed the profitability it
+        # had on the day I added it.
         want = {
             "do_activity": (not s.watch_chain) and _due(
                 address, "activity", every["activity"], now, force),
             "do_holdings": _due(address, "holdings", every["holdings"], now, force),
-            "do_stats": False,
+            "do_stats": _due(address, "stats", every["stats"], now, force),
         }
         if not any(want.values()):
             continue
