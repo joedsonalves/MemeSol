@@ -136,7 +136,8 @@ def _number(value: Any) -> float | None:
         return None
 
 
-def safety_verdict(token_address: str, s: Any) -> tuple[bool, str, str]:
+def safety_verdict(token_address: str, s: Any,
+                   buyer: str = "") -> tuple[bool, str, str]:
     """The thin floor before buying. Unknown is never a pass.
 
     Deliberately small: the target wallet is the filter (ADR 001). This exists
@@ -151,6 +152,13 @@ def safety_verdict(token_address: str, s: Any) -> tuple[bool, str, str]:
     Jupiter not knowing a token is not a pass - GMGN then decides everything,
     as it did before.
 
+    **A target buying its own token is not a signal.** Jupiter names the
+    token's creator in the same answer. When that is the wallet I am copying,
+    its buy is the house setting the table, and my copy would be the exit
+    liquidity - so it is refused before anything else is read. Found while
+    choosing targets: a wallet with $58k of realised profit in a week had
+    launched eleven tokens and was trading one of them.
+
     Returns the token's symbol as well, because the chain gives a mint and no
     name.
     """
@@ -162,6 +170,9 @@ def safety_verdict(token_address: str, s: Any) -> tuple[bool, str, str]:
         known = None
     if known:
         symbol = str(known.get("symbol") or "")[:40]
+        if buyer and known.get("dev") == buyer:
+            return (False, "the target created this token - its buy is the "
+                           "house, and mine would be its exit liquidity", symbol)
         audit = known.get("audit") or {}
         if audit.get("freezeAuthorityDisabled") is False:
             return (False, "its creator can still freeze holders' accounts - "
@@ -342,7 +353,8 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
             if out_of_calls:
                 continue          # unhandled: the next cycle looks again
             try:
-                passed, why, symbol = safety_verdict(event["token_address"], s)
+                passed, why, symbol = safety_verdict(event["token_address"], s,
+                                                     buyer=event["address"])
             except RateLimited:
                 # Left unhandled, so the next cycle checks it again - still
                 # inside the age gate if the refusal was brief, `too_late` if
