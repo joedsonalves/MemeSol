@@ -1389,7 +1389,7 @@ class Handler(BaseHTTPRequestHandler):
                     find.adopt(conn, payload["address"],
                                label=payload.get("label", ""),
                                allocation_usd=float(payload.get("allocation_usd") or 0),
-                               mirror_mode=payload.get("mirror_mode") or "newest_buy")
+                               mirror_mode=payload.get("mirror_mode") or wallets.DEFAULT_MODE)
                     self._json({"ok": True})
                 elif path == "/api/find/dismiss":
                     find.dismiss(conn, payload["address"])

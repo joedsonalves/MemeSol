@@ -535,7 +535,7 @@ def dismiss(conn: sqlite3.Connection, address: str) -> None:
 
 
 def adopt(conn: sqlite3.Connection, address: str, label: str = "",
-          allocation_usd: float = 0.0, mirror_mode: str = "newest_buy") -> None:
+          allocation_usd: float = 0.0, mirror_mode: str = wallets.DEFAULT_MODE) -> None:
     """Promote a candidate to a tracked target. Always a deliberate click."""
     candidate = store.row(conn, "SELECT * FROM candidates WHERE address = ?",
                           (address.strip(),))
