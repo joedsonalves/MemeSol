@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sol import chain
 
 WALLET = "83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN"
@@ -149,3 +151,69 @@ def test_why_the_walk_stopped_is_returned(monkeypatch):
 def test_a_clean_walk_reports_nothing(monkeypatch):
     _feed(monkeypatch, ["s2", "s1"])
     assert chain.new_trades("rpc", WALLET)[2] == ""
+
+
+# --- what paid for it ------------------------------------------------------
+
+def tx_legs(pre: dict, post: dict, native_delta: float, fee_lamports: int = 5000):
+    """A transaction from token balances per mint, before and after."""
+    lam = chain.LAMPORTS
+
+    def rows(held):
+        return [{"owner": WALLET, "mint": m, "uiTokenAmount": {"uiAmount": a}}
+                for m, a in held.items()]
+
+    return {
+        "blockTime": 1789900000,
+        "transaction": {"signatures": ["sig1"],
+                        "message": {"accountKeys": [{"pubkey": WALLET}]}},
+        "meta": {"err": None, "fee": fee_lamports,
+                 "preBalances": [10 * lam],
+                 "postBalances": [int((10 + native_delta) * lam)],
+                 "preTokenBalances": rows(pre), "postTokenBalances": rows(post)},
+    }
+
+
+def test_parking_profit_in_usdc_is_not_a_buy():
+    # 3idd swapped USDC back to SOL and it was recorded as a sell of a token.
+    # The other direction would have been copied as a buy.
+    to_usdc = tx_legs({}, {chain.USDC: 500.0}, native_delta=-2.5)
+    from_usdc = tx_legs({chain.USDC: 135.77}, {}, native_delta=+0.6)
+    assert chain.parse_trade(to_usdc, WALLET) is None
+    assert chain.parse_trade(from_usdc, WALLET) is None
+
+
+def test_a_buy_paid_from_a_standing_wsol_account_is_a_trade():
+    # The native balance moves by the fee alone, which read as "no SOL moved".
+    paid = tx_legs({chain.WSOL: 3.0}, {chain.WSOL: 2.0, MINT: 1000.0},
+                   native_delta=-0.00001)
+    trade = chain.parse_trade(paid, WALLET)
+    assert trade is not None and trade.side == "buy"
+    assert trade.sol_spent == pytest.approx(1.00001)
+
+
+def test_a_buy_paid_in_usdc_carries_its_dollar_value():
+    paid = tx_legs({chain.USDC: 400.0}, {chain.USDC: 100.0, MINT: 5000.0},
+                   native_delta=-0.00001)
+    trade = chain.parse_trade(paid, WALLET)
+    assert trade is not None and trade.side == "buy"
+    assert trade.value_usd(sol_price=150.0) == pytest.approx(300.0 + 0.0015)
+
+
+def test_one_mint_in_two_accounts_is_summed():
+    tx_ = tx_legs({}, {}, native_delta=0.5)
+    tx_["meta"]["preTokenBalances"] = [
+        {"owner": WALLET, "mint": MINT, "uiTokenAmount": {"uiAmount": 600.0}},
+        {"owner": WALLET, "mint": MINT, "uiTokenAmount": {"uiAmount": 400.0}}]
+    tx_["meta"]["postTokenBalances"] = [
+        {"owner": WALLET, "mint": MINT, "uiTokenAmount": {"uiAmount": 600.0}},
+        {"owner": WALLET, "mint": MINT, "uiTokenAmount": {"uiAmount": 150.0}}]
+    trade = chain.parse_trade(tx_, WALLET)
+    assert trade.balance_before == pytest.approx(1000.0)
+    assert trade.fraction == pytest.approx(0.25)
+
+
+def test_the_fee_it_paid_is_kept():
+    trade = chain.parse_trade(tx_legs({}, {MINT: 10.0}, native_delta=-0.5,
+                                      fee_lamports=105000), WALLET)
+    assert trade.fee_sol == pytest.approx(0.000105)
