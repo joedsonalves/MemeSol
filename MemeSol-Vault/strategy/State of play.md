@@ -1,6 +1,6 @@
 ---
 tags: [strategy, state, resume-here]
-date: 2026-09-21
+date: 2026-09-22
 ---
 
 # State of play — read this first when resuming
@@ -32,17 +32,20 @@ advice derived from Memetic data and he corrected it.
 - Claude starts the processes; Joedson only refreshes the browser tab
 - database `data/memesol.db`, sqlite with WAL, no ORM
 
-## Numbers as of 2026-09-21
+## Numbers as of 2026-09-22
 
 | | |
 |---|---|
-| merged pull requests | **57** |
-| tests | **104 passing**, ~0.3s |
-| positions taken | **none yet** |
+| merged pull requests | **68** |
+| tests | **127 passing**, ~0.4s |
+| targets | **3** — Target 1, Found 3idd, Found BJu6 |
+| positions taken | **2, paper**, both from 3idd, both `proportional` |
 
-## Why nothing has traded
+## Why nothing has traded live
 
-Two separate reasons, and only one is a bug:
+Paper has now traded: 3idd's buys were caught 28s and 58s after it made them,
+and both paper positions are open. Live has not, for two separate reasons,
+and only one is a bug:
 
 1. **The key is read-only.** `gmgn-cli` was configured without Enable Trading,
    because that requires 2FA bound to a fixed IP he does not have. Execution is
@@ -52,7 +55,19 @@ Two separate reasons, and only one is a bug:
    every trigger so far was refused `too_late`. That is the mirror working, not
    failing — but it means the copy path is still unproven end to end.
 
-## The target
+## The targets
+
+Three, all multi-day holders. Four more were one operator split across four
+wallets and were removed on 2026-09-22 — see
+[[Four targets were one wallet]] and
+[[2026-09-22 - Seven targets become three]].
+
+- **Found 3idd** `3idduYUkGUHjsm8EW2aESnHtvfqcTkHLCD1hi7r24i4V` — the
+  big-shot profile: 1,364% ROI over 7d on a 29% win rate, best single token
+  658x. Source of both paper positions.
+- **Found BJu6** `BJu6RL6n2zqVFqe76MV3gJCALGcBmZaSEE4YQtNPPeKe` — the
+  weakest of the three (36% ROI, 505 buys in 7d); the one to watch.
+- **Target 1** below.
 
 `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` — +$89k realised over 7d, ~100%
 win rate, **average hold near 60 hours**. Not a scalper, which is why the
