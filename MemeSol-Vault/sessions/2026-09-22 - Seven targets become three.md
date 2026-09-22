@@ -44,10 +44,71 @@ All three hold for days. BJu6 is the weakest of them and the one to watch.
 7. Smaller: chain-copied positions had no symbol (#67), a removed target stayed
    "tracked" in Find (#60), `MODE_HELP` was defined twice (#59).
 
+## Second half: is it really copying each wallet?
+
+Joedson asked whether proportional was really active, wanted a chart and
+contract button on every token, pointed out that FEE PAID was missing from
+the capital panel, and asked that GMGN be kept for what cannot be done any
+other way - Memetic and MemeOmega already watch wallets without it.
+Pull requests #69 to #82.
+
+**What the method check found, worst first:**
+
+1. **Two of three targets were invisible** (#69) — their transactions are
+   version 1 and the reader asked for version 0. See
+   [[../traps/Version 1 transactions were invisible]]. The audit counted what
+   was lost over 48 hours: BJu6 198 trades, Target 1 five (two 3-SOL buys and
+   a 50% sell among them). After the fix BJu6's trades arrive 10-16 seconds
+   after they happen.
+2. **The runner was off from 05:58 to 17:25**, and on restart the reader
+   skipped everything older than the ten newest transactions (#82). 3idd's
+   17-SOL buy at 17:10 was never read. A sell skipped that way would have
+   orphaned a position under proportional mode. The backlog now drains in
+   order.
+3. **The GMGN walk rewrote exact chain fractions** (#70): 34.7% became 7.2%.
+4. **USDC was read as a position** (#71): a swap into USDC would have been
+   copied as a buy.
+5. **A top-up was copied as a new entry** (#72) — App is one. See
+   [[../traps/A top-up is not a new position]].
+6. **The paper fill charged the whole 30% tolerance** and no fee at all
+   (#74). See [[../traps/The paper fill charged the whole slippage tolerance]].
+7. **Copied sells were rounded to whole percents** (#75): 2.4% sold 2%.
+
+**What moved off GMGN** ([[../decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]):
+prices and the SOL price to Jupiter (#73), the safety check's liquidity, name
+and freeze authority to Jupiter first (#77), transaction reads batched five to
+a request (#78), holdings every ten minutes instead of two (#80). GMGN fell
+from about 130 calls an hour to about 30.
+
+**Added:** chart and contract links on every token (#76), Fees paid on the
+capital panel and a Fees column on positions (#74), the target's network fee
+on its flow (#71), `scripts/audit_copy.py` (#81).
+
+## Is proportional active?
+
+Yes, on all three targets, and now it is proportional to the exact fraction:
+
+- **sells** — the target sells X% of its holding, I sell X% of mine (exact
+  in paper; whole percents live, because the swap takes whole percents).
+  Under 1% is dust and ignored; 98.5% and above is the full exit.
+- **scale-ins into a position I hold** — the same fraction, but paid only
+  from the operation's idle cash, which exists only after a copied sell. The
+  first top-up after my entry is refused, by design (PRD 5.5, the operation
+  envelope).
+- **the entry itself is not proportional** — it is my stake (5% of the
+  bankroll), whatever the target spent.
+
+## What the audit says about BJu6
+
+It is not copyable under these rules. It builds positions in tranches of
+about $4.58 each, one top-up of ~1% after another, and sells in blocks of
+$40-150. Its first buy of any token is a $5 tranche, far under the $150
+conviction floor, so it will never open a position. Its 505 buys in seven days
+are the tranches.
+
 ## Still open
 
-- Exits see a fresh price about once a minute. A free batched feed would fix
-  that, but one feed has to price both ends of a trade, so it is a decision,
-  not a patch.
 - Every exit threshold is set to 0 today. The two paper positions leave only
   when 3idd sells or I press the button.
+- Memetic's reader has the same version 0 bug. Reported, not fixed from here.
+- BJu6: pause it, or accept that it will only ever be watched.

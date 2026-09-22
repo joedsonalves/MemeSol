@@ -21,8 +21,13 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
 - **Three targets**: Target 1, Found 3idd, Found BJu6. Four more were one
   operator and were removed — see
   [[sessions/2026-09-22 - Seven targets become three]].
+- **The chain reader now sees all three.** Two of them sign version 1
+  transactions and were invisible for two days — see
+  [[traps/Version 1 transactions were invisible]]. Prices and most token facts
+  come from Jupiter; GMGN is kept for judgement
+  ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
 - **Phases 0 and 1 are done.** The bot reads its targets, the dashboard shows
-  everything, and there are **127 tests across 68 merged pull requests** —
+  everything, and there are **183 tests across 83 merged pull requests** —
   exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
 - First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
   +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why
@@ -71,6 +76,7 @@ sell* do not transfer between them — see
 - [[decisions/ADR 002 - The stop-win arms the trailing stop, it does not sell]]
 - [[decisions/ADR 003 - gmgn-cli is the only door to GMGN]]
 - [[decisions/ADR 004 - Mirroring is a mode, not a rewrite]]
+- [[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]
 
 ## Rules
 
@@ -88,3 +94,6 @@ sell* do not transfer between them — see
 - [[traps/Advice from the sibling project does not transfer]]
 - [[traps/Four targets were one wallet]]
 - [[traps/A batch that answers for one]]
+- [[traps/Version 1 transactions were invisible]]
+- [[traps/The paper fill charged the whole slippage tolerance]]
+- [[traps/A top-up is not a new position]]
