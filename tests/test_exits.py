@@ -287,3 +287,13 @@ def test_a_trailing_position_does_not_wait_for_the_stopwin_it_already_hit():
     text = exits.watching(make_position(state="trailing"), s, mode="follow_exit",
                           source="T1")
     assert text == "leaves when T1 leaves"
+
+
+def test_the_dashboard_says_when_the_big_bag_rule_is_armed():
+    s = make_settings(stopwin_pct=0, stopwin_usd=0, stoploss_pct=0, big_bag_exit_pct=5)
+    text = exits.watching(make_position(source_address="3idd"), s,
+                          mode="proportional", source="Found 3idd", bag_pct=8.4)
+    assert "all out on its first sell" in text and "8%" in text
+    quiet = exits.watching(make_position(source_address="3idd"), s,
+                           mode="proportional", source="Found 3idd", bag_pct=2.0)
+    assert "first sell" not in quiet

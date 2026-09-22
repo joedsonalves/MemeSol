@@ -99,7 +99,7 @@ def price_positions(conn: sqlite3.Connection, s: Any = None,
                                 position["suspect_price"] or 0):
             positions.hold_suspect(conn, position["id"], quote.price)
             continue
-        positions.set_price(conn, position["id"], quote.price)
+        positions.set_price(conn, position["id"], quote.price, quote.liquidity)
         priced += 1
     return priced
 

@@ -78,18 +78,22 @@ def held_tokens(conn: sqlite3.Connection) -> set[str]:
     return {p["token_address"] for p in open_positions(conn)}
 
 
-def set_price(conn: sqlite3.Connection, position_id: int, price: float) -> None:
+def set_price(conn: sqlite3.Connection, position_id: int, price: float,
+              liquidity: float | None = None) -> None:
     """Record a new price. A falsy price is ignored, not stored as zero.
 
     A price that is recorded is a confirmed one, so any reading being held for
-    a second opinion is cleared with it.
+    a second opinion is cleared with it. The pool's liquidity comes in the same
+    answer and is kept too - it is what decides whether the target's own sell
+    can move the price before my copy of it lands.
     """
     if not price or price <= 0:
         return
-    store.update(conn, "positions",
-                 {"last_price": float(price), "last_priced_at": store.now(),
-                  "suspect_price": 0.0},
-                 "id = ?", (position_id,))
+    values = {"last_price": float(price), "last_priced_at": store.now(),
+              "suspect_price": 0.0}
+    if liquidity and liquidity > 0:
+        values["last_liquidity"] = float(liquidity)
+    store.update(conn, "positions", values, "id = ?", (position_id,))
 
 
 def hold_suspect(conn: sqlite3.Connection, position_id: int, price: float) -> None:

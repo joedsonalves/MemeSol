@@ -128,6 +128,31 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
     }
 
 
+def target_bag_pct(conn: sqlite3.Connection, position: dict) -> float | None:
+    """What the source target still holds of this token, as % of liquidity.
+
+    The balance is the one the chain gave after its last trade in the token -
+    exact - or GMGN's latest holdings snapshot when no chain row exists. None
+    when either number is missing.
+    """
+    source, token = position.get("source_address"), position.get("token_address")
+    liquidity = position.get("last_liquidity") or 0
+    if not source or not token or liquidity <= 0:
+        return None
+    row = store.row(
+        conn,
+        "SELECT balance_after AS balance FROM target_activity WHERE address = ? "
+        "AND token_address = ? AND balance_after IS NOT NULL "
+        "AND event_type IN ('buy', 'sell') ORDER BY timestamp DESC LIMIT 1",
+        (source, token)) or store.row(
+        conn,
+        "SELECT balance FROM target_holdings WHERE address = ? AND token_address = ? "
+        "ORDER BY snapshot_at DESC LIMIT 1", (source, token))
+    if not row or row["balance"] is None:
+        return None
+    return float(row["balance"]) * float(position.get("price_now") or 0) / liquidity * 100
+
+
 def state(conn: sqlite3.Connection) -> dict:
     s = settings.load(conn)
     all_targets = wallets.all_targets(conn)
@@ -141,9 +166,11 @@ def state(conn: sqlite3.Connection) -> dict:
             max(0, int(s.timestop_min * 60 - row["age_sec"])) if s.timestop_min else 0)
         row["envelope"] = mimic.envelope(conn, row)
         source = wallets.get(conn, row["source_address"] or "") or {}
+        row["target_bag_pct"] = target_bag_pct(conn, row)
         row["watching"] = exits.watching(
             row, s, mode=source.get("mirror_mode", ""),
-            source=source.get("label") or (row["source_address"] or "")[:6])
+            source=source.get("label") or (row["source_address"] or "")[:6],
+            bag_pct=row["target_bag_pct"])
     return {
         "capital": positions.capital(conn, float(s.bankroll_usd)),
         "live": live,
