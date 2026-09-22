@@ -36,10 +36,10 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **83** |
-| tests | **183 passing**, ~0.5s |
+| merged pull requests | **85** |
+| tests | **186 passing**, ~0.5s |
 | GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
-| targets | **3** — Target 1, Found 3idd, Found BJu6 |
+| targets | **7** — Target 1, Found 3idd, ECnH, DZ8T, CAcP, mDR9, Hpo7 |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |
 
 ## Why nothing has traded live
@@ -58,7 +58,7 @@ and only one is a bug:
 
 ## The targets
 
-Three, all multi-day holders. Four more were one operator split across four
+Seven. Two were there before; five were chosen on 2026-09-22. Four more were one operator split across four
 wallets and were removed on 2026-09-22 — see
 [[Four targets were one wallet]] and
 [[2026-09-22 - Seven targets become three]].
@@ -66,9 +66,11 @@ wallets and were removed on 2026-09-22 — see
 - **Found 3idd** `3idduYUkGUHjsm8EW2aESnHtvfqcTkHLCD1hi7r24i4V` — the
   big-shot profile: 1,364% ROI over 7d on a 29% win rate, best single token
   658x. Source of both paper positions.
-- **Found BJu6** `BJu6RL6n2zqVFqe76MV3gJCALGcBmZaSEE4YQtNPPeKe` — the
-  weakest of the three (36% ROI, 505 buys in 7d), and **not copyable**: it
-  buys in ~$5 tranches, so its first buy never clears the conviction floor.
+- **Five added on 2026-09-22** — ECnH, DZ8T, CAcP, mDR9, Hpo7, each checked
+  for copyable entry sizes, clones and self-launched tokens. The table and the
+  rule are in [[Choosing five more targets]].
+- **BJu6 was removed**: it buys in ~$5 tranches, so its first buy never clears
+  the conviction floor and it could never be copied.
 - **Target 1** below.
 
 `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` — +$89k realised over 7d, ~100%
