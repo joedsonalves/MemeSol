@@ -97,6 +97,23 @@ def _who_holds(conn: sqlite3.Connection, event: dict, now: int) -> str:
             f"one position per token, however many targets agree")
 
 
+#: Below this share of what it just bought, what the target held before is
+#: dust from an earlier exit, and the buy opens a new position.
+DUST_SHARE = 0.01
+
+
+def _already_held(event: dict) -> bool:
+    """Did the target hold this token before this buy? Unknown reads as no.
+
+    Unknown is only possible on a row GMGN read, whose balance is reconstructed
+    later; the chain always knows.
+    """
+    before = event.get("balance_before")
+    if before is None:
+        return False
+    return before > (event.get("token_amount") or 0.0) * DUST_SHARE
+
+
 def unhandled(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
     """Transactions the mirror has not looked at yet, oldest first.
 
@@ -237,6 +254,17 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
         if s.max_signal_age_sec and age > s.max_signal_age_sec:
             _refuse(conn, event, "too_late",
                     f"{age}s old, limit {s.max_signal_age_sec}s")
+            continue
+
+        # A new position, not a top-up. The chain gives the exact balance it
+        # held before; dust left over from an earlier exit does not count.
+        # Found 3idd added 35% to 13.8M tokens it already held and I opened a
+        # stake on it as if it were a new call.
+        if not s.copy_scale_ins and _already_held(event):
+            _refuse(conn, event, "scale_in",
+                    f"it already held {event['balance_before']:,.6g} and added "
+                    f"{(event['fraction'] or 0) * 100:.0f}% - a top-up of an "
+                    f"old trade, not a new position")
             continue
 
         # How much the target itself put in. Size is the cheapest proxy for

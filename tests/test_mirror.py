@@ -229,3 +229,36 @@ def test_a_refused_chain_signal_is_logged_with_its_symbol(conn, monkeypatch):
     assert mirror.scan(conn, make_settings()) == []
     skip = mirror.recent_skips(conn)[0]
     assert (skip["reason"], skip["symbol"]) == ("safety", "RUG")
+
+
+def _held_before(conn, before, fraction=None):
+    conn.execute("UPDATE target_activity SET balance_before = ?, fraction = ?",
+                 (before, fraction))
+
+
+def test_a_top_up_of_an_old_position_is_not_a_new_entry(conn):
+    # 3idd added 35% to 13.8M tokens it already held, and I opened a stake as
+    # if it had just called a new token.
+    add_event(conn, amount=4_894_714.58)
+    _held_before(conn, 13_830_226.43, 0.3539)
+    assert mirror.scan(conn, make_settings(), check_safety=False) == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "scale_in"
+
+
+def test_a_scale_in_is_copied_when_i_ask_for_it(conn):
+    add_event(conn, amount=4_894_714.58)
+    _held_before(conn, 13_830_226.43, 0.3539)
+    s = make_settings(copy_scale_ins=True)
+    assert len(mirror.scan(conn, s, check_safety=False)) == 1
+
+
+def test_dust_left_from_an_old_exit_does_not_make_a_buy_a_top_up(conn):
+    add_event(conn, amount=1000.0)
+    _held_before(conn, 0.5)
+    assert len(mirror.scan(conn, make_settings(), check_safety=False)) == 1
+
+
+def test_a_first_buy_is_a_new_position(conn):
+    add_event(conn)
+    _held_before(conn, 0.0)
+    assert len(mirror.scan(conn, make_settings(), check_safety=False)) == 1
