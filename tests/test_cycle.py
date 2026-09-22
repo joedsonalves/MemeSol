@@ -87,3 +87,13 @@ def test_the_refusal_is_logged_once_a_minute_not_once_a_cycle(conn, monkeypatch,
     lines = (tmp_path / "runner.log").read_text(encoding="utf-8").splitlines()
     assert sum("GMGN refused" in line for line in lines) == 1
     assert not any("waiting 0s" in line for line in lines)
+
+
+def test_a_stuck_read_is_reported_once_whatever_the_429_looks_like(conn, tmp_path):
+    # The node says 429 as an HTTP status and inside a 200; alternating between
+    # the two logged the same stop four times a minute.
+    for why in ("stopped before 5gWkA7Ya: RPC getTransaction: {'code': 429}",
+                "stopped before 5gWkA7Ya: RPC getTransaction: HTTP 429") * 3:
+        runner._report_stuck("addr", "Found 3idd", why)
+    lines = (tmp_path / "runner.log").read_text(encoding="utf-8").splitlines()
+    assert sum("5gWkA7Ya" in line for line in lines) == 1
