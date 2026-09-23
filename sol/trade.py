@@ -52,17 +52,25 @@ _wallet: str = ""
 
 
 def trading_wallet() -> str:
-    """The wallet bound to the API key. Live trading has no meaning without it."""
+    """The Solana wallet bound to the API key. Live trading has no meaning without it.
+
+    The key binds a wallet per chain - the first new key came back with nine,
+    one Solana address and one EVM address repeated across eight chains, the
+    EVM ones listed first. Taking the first entry would have sent a `0x...`
+    address as `--from` on a Solana swap. Only the entry for this bot's chain
+    is ever used.
+    """
     global _wallet
     if _wallet:
         return _wallet
-    bound = gmgn.wallets_bound()
-    for entry in bound:
+    for entry in gmgn.wallets_bound():
+        if str(entry.get("chain") or "").lower() != config.CHAIN:
+            continue
         address = entry.get("wallet_address") or entry.get("address") or ""
         if address:
             _wallet = address
             return address
-    raise TradingRefused("the API key has no wallet bound to it")
+    raise TradingRefused(f"the API key has no {config.CHAIN} wallet bound to it")
 
 
 def _slipped(price: float, slippage_pct: float, buying: bool) -> float:
