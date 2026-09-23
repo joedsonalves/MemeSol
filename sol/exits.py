@@ -181,6 +181,14 @@ def describe(s: Any) -> list[dict]:
         {"rule": "Time-stop", "on": bool(s.timestop_min),
          "value": f"{s.timestop_min:g} min",
          "note": "checked last; being old is the weakest reason to sell"},
+        # The two rules added later were in Settings but not here, and this
+        # table is where anyone looks first for what can sell a position.
+        {"rule": "All out when its bag is big", "on": bool(s.big_bag_exit_pct),
+         "value": f"bag > {s.big_bag_exit_pct:g}% of liquidity",
+         "note": "the target's first sell closes everything (proportional, follow_exit)"},
+        {"rule": "GMGN safety stop", "on": bool(s.net_stoploss_pct),
+         "value": f"-{abs(s.net_stoploss_pct):g}%",
+         "note": "held by GMGN, acts even with this PC off; live trades only"},
     ]
     for row in rows:
         if not row["on"]:
