@@ -369,6 +369,7 @@ MIGRATIONS = (
     ("target_stats", "tags", "TEXT NOT NULL DEFAULT ''"),
     ("positions", "suspect_price", "REAL NOT NULL DEFAULT 0"),
     ("positions", "last_liquidity", "REAL NOT NULL DEFAULT 0"),
+    ("target_activity", "quote", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

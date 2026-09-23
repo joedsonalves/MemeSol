@@ -110,16 +110,15 @@ def audit(conn, url: str, wallet: str, hours: float, min_sol: float,
         tx = read.get(sig)
         if not tx:
             continue
-        trade = chain.parse_trade(tx, wallet, min_sol=min_sol)
-        if trade:
-            trades.append(trade)
+        trades.extend(chain.parse_swap(tx, wallet, min_sol=min_sol))
     trades.sort(key=lambda t: t.timestamp)
 
     outcomes: list[tuple[chain.Trade, str, int | None]] = []
     for trade in trades:
         recorded = store.row(
-            conn, "SELECT * FROM target_activity WHERE tx_hash = ? AND address = ?",
-            (trade.signature, wallet))
+            conn, "SELECT * FROM target_activity WHERE tx_hash = ? AND address = ? "
+                  "AND token_address = ? AND event_type = ?",
+            (trade.signature, wallet, trade.mint, trade.side))
         skip = store.row(
             conn, "SELECT reason FROM skips WHERE tx_hash = ? AND address = ? "
                   "ORDER BY at DESC LIMIT 1", (trade.signature, wallet))

@@ -101,6 +101,10 @@ class Trade:
     timestamp: int
     usd_delta: float = 0.0    # stablecoins moved, when it paid in USDC/USDT
     fee_sol: float = 0.0      # the network fee it paid, priority included
+    #: What paid for it: "SOL", "USDC", "USDT", or the mint of the other token
+    #: in a token-for-token swap.
+    quote: str = ""
+    quote_amount: float = 0.0  # how much of that other token moved
 
     @property
     def sol_spent(self) -> float:
@@ -284,6 +288,11 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
     # Only the fee payer pays the fee, and the fee payer is the first key.
     fee_sol = (float(meta.get("fee") or 0) / LAMPORTS) if index == 0 else 0.0
 
+    if abs(sol_delta) >= min_sol:
+        quote = "SOL"
+    else:
+        quote = "USDT" if abs(moved_by(USDT)) > abs(moved_by(USDC)) else "USDC"
+
     return Trade(
         signature=tx.get("transaction", {}).get("signatures", [""])[0]
                   or tx.get("signature", ""),
@@ -298,7 +307,103 @@ def parse_trade(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
         timestamp=int(tx.get("blockTime") or 0),
         usd_delta=round(usd_delta, 6),
         fee_sol=round(fee_sol, 9),
+        quote=quote,
     )
+
+
+def _fraction(delta: float, held_before: float) -> float | None:
+    if held_before <= 0:
+        return None
+    if delta < 0:
+        return round(min(1.0, abs(delta) / held_before), 8)
+    return round(abs(delta) / held_before, 8)
+
+
+def parse_swap(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
+               min_usd: float = MIN_TRADE_USD) -> list[Trade]:
+    """Every trade in a transaction, including a token-for-token swap.
+
+    `parse_trade` reads a swap against SOL or a stablecoin and nothing else.
+    A wallet that swaps one token straight into another - a memecoin into
+    PEPE, into a tokenized stock, into another memecoin - was invisible: two
+    tokens moved, so it was "too much moved" and skipped. Found Hpo7 and
+    Found CAcP do a large share of their trading that way. The trade that
+    matters most there is the sell: if a target leaves a position I copied by
+    swapping it into another token, proportional mode never saw it leave.
+
+    A clean token-for-token swap is exactly two tokens moving in opposite
+    directions with no SOL or stablecoin leg worth the name - only the fee.
+    It becomes two trades: the sell of what went out, and the buy of what came
+    in, each with its exact fraction and the other token as its quote. Any
+    other shape - three tokens, two moving the same way (liquidity), a real
+    SOL leg beside two tokens - is still not a trade I know how to mirror.
+    """
+    single = parse_trade(tx, wallet, min_sol=min_sol, min_usd=min_usd)
+    if single:
+        return [single]
+
+    meta = (tx or {}).get("meta") or {}
+    if meta.get("err"):
+        return []
+    message = (tx.get("transaction") or {}).get("message") or {}
+    keys = [k.get("pubkey") if isinstance(k, dict) else k
+            for k in message.get("accountKeys") or []]
+    if not keys or keys[0] != wallet:
+        return []                      # a swap is something the wallet signs
+    pre_native = meta.get("preBalances") or []
+    post_native = meta.get("postBalances") or []
+    if not pre_native or not post_native:
+        return []
+
+    def balances(rows: list) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for row in rows or []:
+            if row.get("owner") != wallet:
+                continue
+            mint = row.get("mint")
+            amount = (row.get("uiTokenAmount") or {}).get("uiAmount")
+            if mint:
+                out[mint] = out.get(mint, 0.0) + float(amount or 0)
+        return out
+
+    before = balances(meta.get("preTokenBalances"))
+    after = balances(meta.get("postTokenBalances"))
+
+    def moved_by(mint: str) -> float:
+        return after.get(mint, 0.0) - before.get(mint, 0.0)
+
+    sol_delta = (post_native[0] - pre_native[0]) / LAMPORTS + moved_by(WSOL)
+    usd_delta = sum(moved_by(m) for m in STABLES)
+    if abs(sol_delta) >= min_sol or abs(usd_delta) >= min_usd:
+        return []                      # a real currency leg too: ambiguous
+    moved = [(m, moved_by(m)) for m in (set(before) | set(after)) - CURRENCIES
+             if abs(moved_by(m)) > DUST]
+    if len(moved) != 2:
+        return []
+    (out_mint, out_delta), (in_mint, in_delta) = sorted(moved, key=lambda m: m[1])
+    if not (out_delta < 0 < in_delta):
+        return []                      # both the same way: liquidity, not a swap
+
+    signature = (tx.get("transaction") or {}).get("signatures", [""])[0] \
+        or tx.get("signature", "")
+    at = int(tx.get("blockTime") or 0)
+    fee_sol = float(meta.get("fee") or 0) / LAMPORTS
+    sell = Trade(
+        signature=signature, wallet=wallet, side="sell", mint=out_mint,
+        amount=abs(out_delta), balance_before=before.get(out_mint, 0.0),
+        balance_after=after.get(out_mint, 0.0),
+        fraction=_fraction(out_delta, before.get(out_mint, 0.0)),
+        sol_delta=round(sol_delta, 9), timestamp=at, usd_delta=0.0,
+        fee_sol=round(fee_sol, 9),          # the fee once, on the sell leg
+        quote=in_mint, quote_amount=abs(in_delta))
+    buy = Trade(
+        signature=signature, wallet=wallet, side="buy", mint=in_mint,
+        amount=abs(in_delta), balance_before=before.get(in_mint, 0.0),
+        balance_after=after.get(in_mint, 0.0),
+        fraction=_fraction(in_delta, before.get(in_mint, 0.0)),
+        sol_delta=0.0, timestamp=at, usd_delta=0.0, fee_sol=0.0,
+        quote=out_mint, quote_amount=abs(out_delta))
+    return [sell, buy]
 
 
 #: The most signatures one `getSignaturesForAddress` call returns - how far
@@ -367,9 +472,8 @@ def new_trades(url: str, wallet: str, since: str = "",
                 stuck = f"stopped before {signature[:8]}: {why}"[:300]
                 break
             tx = read[signature]
-            trade = parse_trade(tx, wallet, min_sol=min_sol) if tx else None
-            if trade:
-                trades.append(trade)
+            if tx:
+                trades.extend(parse_swap(tx, wallet, min_sol=min_sol))
         newest = signature
     trades.sort(key=lambda t: t.timestamp)
     return trades, newest, stuck, behind
@@ -387,26 +491,34 @@ def set_cursor(conn: sqlite3.Connection, wallet: str, signature: str) -> None:
 
 
 def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
-           symbol: str = "") -> bool:
+           symbol: str = "", quote_prices: dict[str, float] | None = None) -> bool:
     """Write a chain-read trade in the same shape the GMGN reader uses.
 
     Deliberately the same table and the same column names: the mirror should
     not know or care which eye saw the trade. The difference is that
     `fraction` arrives exact instead of reconstructed.
+
+    A token-for-token leg is worth what the other token was worth, priced by
+    Jupiter (`quote_prices`); unknown stays 0, which the conviction floor
+    reads as too small to copy - never as a reason to buy.
     """
-    cost_usd = trade.value_usd(sol_price)
+    if trade.quote and trade.quote not in ("SOL", "USDC", "USDT"):
+        cost_usd = trade.quote_amount * (quote_prices or {}).get(trade.quote, 0.0)
+    else:
+        cost_usd = trade.value_usd(sol_price)
     price_usd = (cost_usd / trade.amount) if trade.amount else 0.0
     fee_usd = trade.fee_sol * sol_price if sol_price else 0.0
     cursor_ = conn.execute(
         "INSERT OR IGNORE INTO target_activity "
         "(tx_hash, address, event_type, token_address, symbol, token_amount, "
         " cost_usd, buy_cost_usd, price_usd, gas_usd, launchpad, "
-        " balance_before, balance_after, fraction, timestamp, seen_at, handled) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'chain', ?, ?, ?, ?, ?, 0)",
+        " balance_before, balance_after, fraction, timestamp, seen_at, handled, "
+        " quote) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'chain', ?, ?, ?, ?, ?, 0, ?)",
         (trade.signature, trade.wallet, trade.side, trade.mint, symbol,
          trade.amount, round(cost_usd, 6), round(price_usd, 12), round(fee_usd, 6),
          trade.balance_before, trade.balance_after, trade.fraction,
-         trade.timestamp, store.now()))
+         trade.timestamp, store.now(), trade.quote))
     return bool(cursor_.rowcount)
 
 
@@ -417,7 +529,16 @@ def watch(conn: sqlite3.Connection, url: str, wallet: str,
     trades, newest, stuck, behind = new_trades(
         url, wallet, since=cursor(conn, wallet),
         max_transactions=max_transactions, min_sol=min_sol)
-    written = sum(record(conn, t, sol_price) for t in trades)
+    # The other side of a token-for-token swap is priced once per pass.
+    others = {t.quote for t in trades if t.quote not in ("", "SOL", "USDC", "USDT")}
+    quote_prices: dict[str, float] = {}
+    if others:
+        try:
+            from . import prices
+            quote_prices = {m: q.price for m, q in prices.fetch(others).items()}
+        except MemeSolError:
+            quote_prices = {}
+    written = sum(record(conn, t, sol_price, quote_prices=quote_prices) for t in trades)
     if newest:
         set_cursor(conn, wallet, newest)
     lag = (int(time.time()) - trades[-1].timestamp) if trades else None
