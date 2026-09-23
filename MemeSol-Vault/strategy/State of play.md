@@ -32,30 +32,32 @@ advice derived from Memetic data and he corrected it.
 - Claude starts the processes; Joedson only refreshes the browser tab
 - database `data/memesol.db`, sqlite with WAL, no ORM
 
-## Numbers as of 2026-09-22
+## Numbers as of 2026-09-23
 
 | | |
 |---|---|
-| merged pull requests | **102** |
-| tests | **237 passing**, ~0.8s |
-| GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
-| targets | **7 active** — Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 paused until AQUA closes |
-| positions taken | **2, paper**, both from 3idd, both `proportional` |
+| merged pull requests | **115** |
+| tests | **284 passing**, ~0.9s |
+| GMGN calls per hour | **~70**, all dashboard reads (holdings, stats); copying asks GMGN only for a new token's safety check |
+| targets | **7 active** — Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 paused until AQUA closes. Four of them quiet on 09-23 |
+| positions taken | **6, paper** — 4 open, 2 closed by following DZ8T out |
 
 ## Why nothing has traded live
 
-Paper has now traded: 3idd's buys were caught 28s and 58s after it made them,
-and both paper positions are open. Live has not, for two separate reasons,
-and only one is a bug:
+Paper has traded six times - two copies of 3idd, one of Hpo7, three of
+DZ8T - landing 17 to 58 seconds after the target. Live has not, for two
+reasons, and neither is a bug:
 
 1. **The key can trade now, but the wallet is empty.** A new key with Enable
    Trading was applied on 2026-09-23; it binds Solana wallet `HcEd6n…EVQS`,
    holding 0 SOL. The live path's blockers (#95-#98) are fixed; what is still
    open is in [[The line that changes when the money is real]].
-2. **No live signal has landed inside the 120s age gate.** The target holds for
-   ~60 hours, so its buys are usually days old by the time we see them, and
-   every trigger so far was refused `too_late`. That is the mirror working, not
-   failing — but it means the copy path is still unproven end to end.
+2. **Paper is still the evidence stage.** Six copies landed 17–58s after the
+   target - DZ8T's three 5–6% above its own price - and the audit of 2026-09-23 found the
+   bot saw every trade since the 09-22 fixes
+   ([[../measurements/Four entries in two days - is the bot following]]).
+   Two weeks of that, with the edge measured after friction, is the bar in
+   [[The line that changes when the money is real]].
 
 ## The targets
 
