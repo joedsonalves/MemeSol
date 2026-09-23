@@ -109,3 +109,4 @@ sell* do not transfer between them — see
 - [[traps/The paper fill charged the whole slippage tolerance]]
 - [[traps/A top-up is not a new position]]
 - [[traps/A refresh wiped a setting before it was saved]]
+- [[traps/A listing capped at a hundred skipped the oldest]]
