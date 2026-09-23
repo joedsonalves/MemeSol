@@ -384,3 +384,112 @@ def test_a_sell_of_a_buy_that_never_resolved_is_not_held_back_forever(conn):
     row(conn, kind="sell", tx="half", age=5, fraction=0.5)
     mirror.plan(conn, make_settings(), check_safety=False)
     assert handled(conn, "half") == 1
+
+
+# --- an exit I never saw ------------------------------------------------------------
+
+def last_seen_holding(conn, amount=1000.0, tx="seen"):
+    store.insert(conn, "target_activity", {
+        "tx_hash": tx, "address": TARGET, "event_type": "buy", "token_address": TOKEN,
+        "symbol": "FLAME", "token_amount": amount, "cost_usd": 500.0,
+        "timestamp": store.now() - 3600, "seen_at": store.now() - 3600,
+        "balance_before": 0.0, "balance_after": amount, "handled": 1})
+
+
+def reads(*answers):
+    """A chain that answers these balances, in order; an exception is raised."""
+    asked = []
+
+    def balance_of(owner, mint):
+        answer = answers[min(len(asked), len(answers) - 1)]
+        asked.append((owner, mint))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    balance_of.asked = asked
+    return balance_of
+
+
+def test_a_target_gone_from_the_token_takes_me_out_on_the_second_reading(conn):
+    # Every exit I copy is a transaction the reader parsed. One it could not
+    # left my position following nobody - and every exit rule is at 0.
+    set_mode(conn, "proportional")
+    pid = hold(conn)
+    last_seen_holding(conn)
+    watch, chain_says = mimic.UnseenExits(), reads(0.0)
+    assert watch.check(conn, chain_says, 300, now=1000.0) == []
+    orders = watch.check(conn, chain_says, 300, now=1000.0 + mimic.UNSEEN_CONFIRM_SEC)
+    assert [(o.position_id, o.percent, o.reason) for o in orders] == \
+        [(pid, 100, "target_left_unseen")]
+
+
+def test_one_empty_answer_is_not_a_sale(conn):
+    set_mode(conn, "proportional")
+    hold(conn)
+    last_seen_holding(conn)
+    watch, chain_says = mimic.UnseenExits(), reads(0.0, 1000.0, 0.0)
+    assert watch.check(conn, chain_says, 300, now=1000.0) == []
+    assert watch.check(conn, chain_says, 300, now=1061.0) == []      # back again
+    assert watch.check(conn, chain_says, 300, now=1400.0) == []      # a new suspicion
+    assert len(chain_says.asked) == 3
+
+
+def test_a_target_still_holding_most_of_it_is_left_alone(conn):
+    set_mode(conn, "proportional")
+    hold(conn)
+    last_seen_holding(conn)
+    watch = mimic.UnseenExits()
+    for now in (1000.0, 1061.0, 1400.0):
+        assert watch.check(conn, reads(20.0), 300, now=now) == []
+
+
+def test_newest_buy_positions_are_never_followed_out(conn):
+    set_mode(conn, "newest_buy")
+    hold(conn)
+    last_seen_holding(conn)
+    watch, chain_says = mimic.UnseenExits(), reads(0.0)
+    for now in (1000.0, 1061.0):
+        assert watch.check(conn, chain_says, 300, now=now) == []
+    assert chain_says.asked == []
+
+
+def test_a_sell_the_reader_did_see_is_left_to_the_mirror(conn):
+    set_mode(conn, "proportional")
+    hold(conn)
+    last_seen_holding(conn)
+    event(conn, kind="sell", fraction=1.0, tx="seen-sell")          # unhandled
+    watch, chain_says = mimic.UnseenExits(), reads(0.0)
+    for now in (1000.0, 1061.0):
+        assert watch.check(conn, chain_says, 300, now=now) == []
+    assert chain_says.asked == []
+
+
+def test_no_answer_from_the_node_is_not_an_empty_wallet(conn):
+    from sol.errors import MemeSolError
+    set_mode(conn, "proportional")
+    hold(conn)
+    last_seen_holding(conn)
+    watch = mimic.UnseenExits()
+    for now in (1000.0, 1061.0, 1400.0):
+        assert watch.check(conn, reads(MemeSolError("RPC: HTTP 429")), 300,
+                           now=now) == []
+
+
+def test_each_position_is_read_once_per_interval(conn):
+    set_mode(conn, "proportional")
+    hold(conn)
+    last_seen_holding(conn)
+    watch, chain_says = mimic.UnseenExits(), reads(1000.0)
+    for now in (1000.0, 1010.0, 1200.0, 1301.0):
+        watch.check(conn, chain_says, 300, now=now)
+    assert len(chain_says.asked) == 2
+
+
+def test_zero_switches_the_check_off(conn, monkeypatch):
+    from sol import chain, runner
+    set_mode(conn, "proportional")
+    hold(conn)
+    monkeypatch.setattr(chain, "token_balance",
+                        lambda *a: pytest.fail("read the chain with the check off"))
+    assert runner._unseen_exits(conn, make_settings(unseen_exit_check_min=0)) == []

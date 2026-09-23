@@ -365,6 +365,33 @@ def _outside(conn: sqlite3.Connection, s: Any) -> list[str]:
     return trade.sold_outside(conn, s)
 
 
+#: Which of my positions' targets have been seen out of the token, and when
+#: each was last checked. Scheduling, so in memory like `_last`.
+_unseen = mimic.UnseenExits()
+
+
+def _unseen_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """Follow a target out of a token when its exit never came through the reader."""
+    every = float(s.unseen_exit_check_min or 0) * 60
+    if not every:
+        return []
+    url = s.rpc_url or chain.DEFAULT_RPC
+    done: list[str] = []
+    for order in _unseen.check(
+            conn, lambda owner, mint: chain.token_balance(url, owner, mint),
+            every, time.time()):
+        try:
+            sold = trade.sell(conn, order.position_id, s, reason=order.reason,
+                              percent=100, fraction=1.0, credit=True)
+        except MemeSolError as exc:
+            log(f"  ! could not follow the unseen exit on #{order.position_id}: {exc}")
+            continue
+        positions.log(conn, order.position_id, "note", 0, order.detail)
+        done.append(("sold" if sold else "sell sent, waiting for confirmation:")
+                    + f" all of #{order.position_id} - {order.detail}")
+    return done
+
+
 def _now_and_then(key: str, line: str, every: float = 300.0) -> None:
     """Log a line, but the same line at most once per `every` seconds."""
     now = time.time()
@@ -426,6 +453,9 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
         ("chain", lambda: watch_chain(conn, s) if s.watch_chain else []),
         ("exit ", lambda: run_exits(conn, s)),
         ("copy ", lambda: run_triggers(conn, s)),
+        # After the copy stage, so a sell the reader did see is copied as
+        # itself first, and only an exit that never came through is followed.
+        ("gone ", lambda: _unseen_exits(conn, s)),
         ("read ", lambda: poll_targets(conn, s, force=force_poll)),
         # Last, and on a small allowance: finding a new wallet to copy is
         # never more urgent than copying a trade from the one I have.
