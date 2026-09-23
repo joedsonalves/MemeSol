@@ -89,3 +89,72 @@ def test_how_the_last_read_went_reaches_the_page(conn):
 
 def test_the_page_state_carries_the_panel(conn):
     assert {f["label"] for f in web.state(conn)["following"]} == {"Busy", "Quiet"}
+
+
+# --- what I did with each of its trades -----------------------------------------
+
+def activity(conn, *, kind, tx, token="MintA", handled=1, seen=None):
+    store.insert(conn, "target_activity", {
+        "tx_hash": tx, "address": BUSY, "event_type": kind, "token_address": token,
+        "token_amount": 1.0, "cost_usd": 500.0, "timestamp": store.now() - 30,
+        "seen_at": seen if seen is not None else store.now() - 25,
+        "handled": handled})
+
+
+def did(conn, tx, token="MintA"):
+    rows = web.flow(conn, BUSY, "all", 50)["rows"]
+    row = next(r for r in rows if r["tx_hash"] == tx and r["token_address"] == token)
+    return row["verdict"], row["verdict_detail"]
+
+
+def test_a_copied_buy_names_the_position_it_opened(conn):
+    activity(conn, kind="buy", tx="b1")
+    pid = positions.open_position(conn, token_address="MintA", symbol="A", qty=1,
+                                  entry_price=1.0, entry_cost_usd=50.0,
+                                  source_address=BUSY, source_tx_hash="b1")
+    assert did(conn, "b1") == ("copied", f"#{pid}")
+
+
+def test_a_refused_trade_carries_the_reason_and_the_detail(conn):
+    activity(conn, kind="buy", tx="b1")
+    store.skip(conn, "below_conviction", address=BUSY, token_address="MintA",
+               tx_hash="b1", detail="the target spent $34.62, floor $150")
+    assert did(conn, "b1") == ("below_conviction", "the target spent $34.62, floor $150")
+
+
+def test_a_sell_of_what_i_held_was_followed_and_one_of_nothing_was_not_held(conn):
+    positions.open_position(conn, token_address="MintA", symbol="A", qty=1,
+                            entry_price=1.0, entry_cost_usd=50.0, source_address=BUSY)
+    activity(conn, kind="sell", tx="s1", token="MintA", seen=store.now() + 5)
+    activity(conn, kind="sell", tx="s2", token="MintB")
+    assert did(conn, "s1", "MintA")[0] == "followed"
+    assert did(conn, "s2", "MintB") == ("not held", "")
+
+
+def test_a_sell_seen_in_the_same_batch_as_my_buy_counts_as_followed(conn):
+    # #105: it waits one cycle for the position, so it is seen just before it.
+    activity(conn, kind="sell", tx="s1", seen=store.now() - 10)
+    positions.open_position(conn, token_address="MintA", symbol="A", qty=1,
+                            entry_price=1.0, entry_cost_usd=50.0, source_address=BUSY)
+    assert did(conn, "s1")[0] == "followed"
+
+
+def test_a_trade_not_looked_at_yet_is_waiting_unless_its_target_is_paused(conn):
+    activity(conn, kind="buy", tx="b1", handled=0)
+    assert did(conn, "b1")[0] == "waiting"
+    wallets.set_active(conn, BUSY, False)
+    assert did(conn, "b1")[0] == "paused"
+
+
+def test_a_refusal_of_one_leg_of_a_swap_is_not_the_other_legs(conn):
+    # A token-for-token swap is two rows under one hash.
+    activity(conn, kind="sell", tx="swap", token="MintA")
+    activity(conn, kind="buy", tx="swap", token="MintB")
+    store.skip(conn, "too_late", address=BUSY, token_address="MintB", tx_hash="swap")
+    assert did(conn, "swap", "MintB")[0] == "too_late"
+    assert did(conn, "swap", "MintA")[0] == "not held"
+
+
+def test_a_transfer_has_no_verdict(conn):
+    activity(conn, kind="transferIn", tx="t1")
+    assert did(conn, "t1") == ("", "")

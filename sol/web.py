@@ -81,12 +81,88 @@ def flow(conn: sqlite3.Connection, address: str, kind: str = "all",
         f"SELECT * FROM target_activity WHERE {where} "
         f"ORDER BY timestamp DESC LIMIT ? OFFSET ?",
         (*args, limit + 1, int(offset)))
+    page = rows[:limit]
+    verdicts(conn, address, page)
     return {
-        "rows": rows[:limit],
+        "rows": page,
         "more": len(rows) > limit,
         "kind": kind,
         "offset": int(offset),
     }
+
+
+#: How long after a trade was seen my copy of its buy can still be opening.
+SAME_BATCH_SEC = 60
+
+
+def verdicts(conn: sqlite3.Connection, address: str, rows: list[dict]) -> None:
+    """Say, on each of the target's trades, what I did about it.
+
+    The flow table listed what the target did and nothing about the bot, so
+    "is it following?" meant holding the refused-trades list - every target
+    mixed, twenty rows deep - against this one by eye. Each row now carries
+    `verdict` and `verdict_detail`, from what the book already records:
+
+    - a buy that opened a position: `copied`, and which one;
+    - anything refused: the reason, and the detail the skip log kept;
+    - a sell while I held its token from this target: `followed` (or `my
+      exits` under newest_buy, which does not copy sells);
+    - a sell of something I never held from it: `not held`;
+    - a buy into a position I already had and no refusal: `added`;
+    - not looked at yet: `waiting` - or `paused`, which never will be.
+
+    Keyed by transaction AND token: a token-for-token swap is two rows with
+    one hash, and a refusal of its buy leg says nothing about its sell leg.
+    """
+    if not rows:
+        return
+    target = wallets.get(conn, address) or {}
+    hashes = sorted({r["tx_hash"] for r in rows})
+    marks = ", ".join("?" for _ in hashes)
+    refused = {(s["tx_hash"], s["token_address"]): s for s in store.rows(
+        conn, f"SELECT tx_hash, token_address, reason, detail FROM skips "
+              f"WHERE address = ? AND tx_hash IN ({marks}) ORDER BY at, id",
+        (address, *hashes))}
+    opened = {p["source_tx_hash"]: p["id"] for p in store.rows(
+        conn, f"SELECT id, source_tx_hash FROM positions WHERE source_address = ? "
+              f"AND source_tx_hash IN ({marks})", (address, *hashes))}
+    mine = store.rows(conn, "SELECT id, token_address, opened_at, closed_at "
+                            "FROM positions WHERE source_address = ?", (address,))
+
+    def held_then(row: dict) -> int | None:
+        at = row["seen_at"]
+        for p in mine:
+            # A sell seen in the same batch as its buy waits a cycle for my
+            # position to open (#105), so it is seen just before it exists.
+            if (p["token_address"] == row["token_address"]
+                    and p["opened_at"] <= at + SAME_BATCH_SEC
+                    and (p["closed_at"] is None or p["closed_at"] >= at)):
+                return p["id"]
+        return None
+
+    for row in rows:
+        verdict, detail = "", ""
+        skip = refused.get((row["tx_hash"], row["token_address"]))
+        if row["event_type"] not in ("buy", "sell"):
+            pass                                    # a transfer is not a trade
+        elif row["event_type"] == "buy" and row["tx_hash"] in opened:
+            verdict, detail = "copied", f"#{opened[row['tx_hash']]}"
+        elif skip:
+            verdict, detail = skip["reason"], skip["detail"]
+        elif not row["handled"]:
+            verdict = "waiting" if target.get("active") else "paused"
+        elif (position := held_then(row)) is not None:
+            if row["event_type"] == "buy":
+                verdict = "added"
+            else:
+                verdict = ("my exits" if target.get("mirror_mode") == "newest_buy"
+                           else "followed")
+            detail = f"#{position}"
+        elif row["event_type"] == "sell":
+            verdict = "not held"
+        else:
+            verdict = "handled"
+        row["verdict"], row["verdict_detail"] = verdict, detail
 
 
 def flow_counts(conn: sqlite3.Connection, address: str) -> dict:
@@ -937,12 +1013,29 @@ function flowButtons(address, counts) {
     .join("");
 }
 
+// What I did about one of the target's trades. Copies and follows in green,
+// refusals in amber with the skip log's own detail on hover, the rest dim.
+const DID_WELL = ["copied", "followed", "added"];
+const DID_NOTHING = ["not held", "handled", "paused", "my exits", ""];
+function verdictCell(a) {
+  const v = a.verdict || "";
+  const cls = DID_WELL.includes(v) ? "up" : DID_NOTHING.includes(v) ? "dim"
+    : v === "waiting" ? "" : "warn";
+  const shown = v + (a.verdict_detail && a.verdict_detail.startsWith("#")
+    ? " " + a.verdict_detail : "");
+  return '<td class="' + cls + '"'
+    + (a.verdict_detail && !a.verdict_detail.startsWith("#")
+        ? ' title="' + esc(a.verdict_detail) + '"' : '')
+    + '>' + (esc(shown) || '<span class="dim">-</span>') + '</td>';
+}
+
 function flowInner(address) {
   const state = FLOW[address] || { rows: [], more: false };
   if (!state.rows.length)
     return '<div class="empty">Nothing of this kind recorded yet.</div>';
   return '<div class="scroll"><table><thead><tr>'
-    + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fee paid', 'Fraction of its position']
+    + ['When', 'What', 'Token', 'Amount', 'USD', 'Price', 'Fee paid', 'Fraction of its position',
+       'What I did']
         .map(h => '<th>' + h + '</th>').join("")
     + '</tr></thead><tbody>' + state.rows.map(a => '<tr>'
       + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
@@ -955,6 +1048,7 @@ function flowInner(address) {
       + '<td class="dim">' + (a.gas_usd ? usd(a.gas_usd, 3) : '-') + '</td>'
       + '<td class="' + (a.fraction != null ? '' : 'dim') + '">'
         + (a.fraction != null ? (a.fraction * 100).toFixed(0) + '%' : '-') + '</td>'
+      + verdictCell(a)
       + '</tr>').join("") + '</tbody></table></div>'
     + (state.more ? '<div class="row" style="margin-top:8px">'
         + '<button class="ghost" onclick="moreFlow(&quot;' + address + '&quot;)">load older</button>'
