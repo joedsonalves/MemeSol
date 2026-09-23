@@ -194,6 +194,7 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
                                  min_sol=float(s.min_trade_sol or 0))
         except MemeSolError as exc:
             log(f"  ! chain read failed for {target['address'][:6]}: {exc}")
+            chain.note_read(conn, target["address"], str(exc), read=False)
             continue
         name = target["label"] or target["address"][:6]
         if result["new"]:

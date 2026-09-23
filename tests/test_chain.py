@@ -539,3 +539,49 @@ def test_a_token_for_token_leg_is_valued_at_the_other_tokens_price(monkeypatch):
     assert rows["sell"]["cost_usd"] == pytest.approx(10.0)     # 5000 x $0.002
     assert rows["sell"]["quote"] == OTHER
     assert rows["buy"]["cost_usd"] == 0.0                      # unknown stays 0
+
+
+# --- the dashboard can see how each read went ------------------------------------
+
+def _watched(monkeypatch, *, stuck="", behind=0):
+    from sol import store, wallets
+    conn = store.connect(":memory:")
+    wallets.add(conn, WALLET, label="T")
+    monkeypatch.setattr(chain, "new_trades",
+                        lambda url, wallet, since="", max_transactions=10, min_sol=0:
+                        ([], "sig9", stuck, behind))
+    return conn
+
+
+def _target(conn):
+    from sol import store
+    return store.row(conn, "SELECT * FROM targets WHERE address = ?", (WALLET,))
+
+
+def test_a_clean_read_is_stamped_on_the_target(monkeypatch):
+    # Whether a wallet was being read at all lived only in the runner's log.
+    conn = _watched(monkeypatch)
+    chain.watch(conn, "rpc", WALLET, sol_price=150.0)
+    target = _target(conn)
+    assert target["chain_read_at"] and target["chain_note"] == ""
+
+
+def test_a_read_that_stopped_short_says_why_on_the_target(monkeypatch):
+    conn = _watched(monkeypatch, stuck="stopped before s2: RPC getTransaction: HTTP 429")
+    chain.watch(conn, "rpc", WALLET, sol_price=150.0)
+    assert "429" in _target(conn)["chain_note"]
+
+
+def test_a_backlog_is_on_the_target_while_it_drains(monkeypatch):
+    conn = _watched(monkeypatch, behind=140)
+    chain.watch(conn, "rpc", WALLET, sol_price=150.0)
+    assert _target(conn)["chain_note"] == "catching up, 140 to read"
+
+
+def test_a_refused_listing_keeps_the_time_of_the_last_good_read(monkeypatch):
+    conn = _watched(monkeypatch)
+    chain.watch(conn, "rpc", WALLET, sol_price=150.0)
+    before = _target(conn)["chain_read_at"]
+    chain.note_read(conn, WALLET, "RPC getSignaturesForAddress: HTTP 429", read=False)
+    target = _target(conn)
+    assert target["chain_read_at"] == before and "429" in target["chain_note"]
