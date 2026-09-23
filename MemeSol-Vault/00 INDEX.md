@@ -16,42 +16,39 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
 
 > Resuming a session? Start at **[[strategy/State of play]]**.
 
-## Current state (2026-09-22)
+## Current state (2026-09-23)
 
 - **Seven active targets**, all SOL traders checked on the chain: Target 1,
   3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn. Hpo7 is paused until its open position
   closes. See [[measurements/Choosing five more targets]].
-  Four clones and BJu6 (uncopyable $5 tranches) were removed — see
-  [[sessions/2026-09-22 - Seven targets become three]].
-- **The chain reader now sees all three.** Two of them sign version 1
-  transactions and were invisible for two days — see
-  [[traps/Version 1 transactions were invisible]]. Prices and most token facts
-  come from Jupiter; GMGN is kept for judgement
-  ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
-- **Phases 0 and 1 are done.** The bot reads its targets, the dashboard shows
-  everything, and there are **237 tests across 102 merged pull requests** —
-  exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
-- First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
-  +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why
-  the time-stop ships off. See
-  [[sessions/2026-09-20 - The first real read of a target]].
-- **The API key is read-only.** Enable Trading needs 2FA bound to a fixed IP,
-  which is not available yet, so live orders and the sell button cannot fire.
-  Paper mode runs the identical decisions.
-- Nothing has traded yet. Seven triggers were refused as `too_late` — every buy
-  the target made was days old by the time the bot first looked, and the age
-  gate dropped them rather than chasing.
-- Mirror mode `newest_buy` is the only one shipping; the balance fractions
-  `proportional` needs are already recorded correctly — my target's exit from
-  PAID reconstructs as 10% → 25% → 25% → 25% → 50% → 100%. See
-  [[decisions/ADR 004 - Mirroring is a mode, not a rewrite]].
+- **The bot follows; four targets had gone quiet.** Re-read off the chain on
+  2026-09-23: 41 of 41 trades made since the 09-22 reader fixes were recorded
+  and decided on. Target 1, BjWA, 8xAD and A2Dn had stopped trading; DZ8T is
+  the one buying. See
+  [[measurements/Four entries in two days - is the bot following]]. The
+  dashboard's **Following** panel shows it per target, and every trade says
+  what I did about it.
+- **Six paper positions**: App and avatar (3idd), AQUA (Hpo7), CX (DZ8T) open;
+  SWBR and ShinyHunters closed at a loss by following DZ8T's own full exits.
+  Copies land 17–58s behind the target; DZ8T's three filled 5–6% above its
+  own price.
+- **Every target runs `proportional`** (all three mirror modes ship; ADR 004).
+  The exits are the target's, every exit rule of mine is at 0, and
+  `UNSEEN_EXIT_CHECK_MIN` follows a target out of a token it left by a route
+  the reader cannot see.
+- The chain is read at `confirmed`, 12.7s sooner than before; prices and
+  token facts come from Jupiter; GMGN is kept for judgement at ~70 calls an
+  hour ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
+- **A trading key is applied (2026-09-23), the wallet is empty**, and live
+  needs three locks — [[rules/The line that changes when the money is real]].
+- **284 tests across 115 merged pull requests.**
 
 ## Current priority
 
-**Catch a live signal inside the age gate**, then measure the two numbers that
-decide everything: how many seconds behind the target I fill, and how far my
-entry price is from its own. The ticket size stays a placeholder until those
-numbers exist.
+The two numbers that decide everything now exist on paper: copies land 17–58s
+behind the target, and DZ8T's three filled 5–6% above its own price. What limits entries is not the
+bot but the targets - four of seven stopped buying. Next: targets that buy
+(the Find tab), then two weeks of paper before the money line.
 
 ## Strategy
 
