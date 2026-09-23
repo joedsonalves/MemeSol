@@ -35,41 +35,42 @@ differently teaches me nothing about what live mode will do.
 - The private key stays in `~/.config/gmgn/.env`. This repository never reads
   it, never logs it, never puts it in the database.
 
-## What a live trade sends to GMGN (as built, reviewed 2026-09-22)
+## What a live trade sends to GMGN (as built, 2026-09-23)
 
-Both locks must be open: `LIVE_TRADING` on in the dashboard and
-`MEMESOL_ALLOW_LIVE=1` in the runner's environment. Then, per copied buy:
+**Three locks**, all open: `LIVE_TRADING` on in the dashboard,
+`MEMESOL_ALLOW_LIVE=1`, and `GMGN_ALLOW_AUTOMATED_TRADES=1` - GMGN's own, set
+by the operator in his shell and never by this code (#95). Without the last
+one `gmgn-cli swap` stops at an interactive prompt.
+
+A copied buy:
 
 1. safety: Jupiter's token facts, then `gmgn-cli token info` (honeypot, rug ratio)
-2. `gmgn-cli portfolio info` — the wallet bound to the key (`--from`)
+2. the Solana wallet bound to the key, read once per process (#97 - the key
+   binds a wallet per chain, EVM ones first)
 3. `gmgn-cli swap --chain sol --from <wallet> --input-token So111…112
    --output-token <mint> --amount <lamports> --slippage <SLIPPAGE_PCT>
-   --anti-mev [--priority-fee <PRIORITY_FEE>]`
-4. `gmgn-cli order get --chain sol --order-id <id>` every 3s until
-   `confirmed` / `failed` / `expired`, for up to 90s
-5. the position is recorded from the report's `output_amount` and `gas_usd`
+   --yes --anti-mev --priority-fee <≥0.00001> --tip-fee <≥0.00001>
+   --condition-orders '[{"order_type":"loss_stop","price_scale":"70",…}]'
+   --sell-ratio-type hold_amount` - GMGN's safety stop rides along (#98)
+4. the order goes into the `orders` book, then `order get` for ~20s; if it
+   is not final by then it stays **pending** and the runner re-asks every
+   10s - never "failed" for being slow (#96)
+5. confirmed → the position, with `gas_usd` and the stop's id
 
-A sell is the same with `--input-token <mint> --output-token So111…112
---percent <1-100>`; the SOL received is valued with Jupiter's SOL price.
+A sell is `--input-token <mint> --output-token So111…112 --percent <1-100>
+--yes`, through the same book; selling everything cancels the GMGN stop
+(`order strategy cancel`). Once a minute the wallet's real balance is read
+off the chain, and anything that left without an order of mine is closed as
+`sold_outside`.
 
-## Found missing in that review — fix before the switch goes on
+## Before the switch goes on - what is still open
 
-- **No wallet is bound to the API key**: `portfolio info` answers
-  `{"wallets":[]}`. Beyond read-only, there is nothing to trade from.
-- **A confirmation that times out or is rate-limited is recorded as a failed
-  buy**, though the swap may land seconds later: real tokens in the wallet
-  and no position guarding them. A sell that times out leaves the position
-  open in the database after the tokens are gone. Needs reconciliation
-  against the order (and the wallet) before either is final.
-- **Up to ~30 `order get` calls per trade** at one every 3s, against a
-  ceiling of 250 an hour.
-- **`portfolio info` on every trade** — the bound wallet does not change; it
-  can be read once.
+- **The wallet has 0 SOL.** The new key (trading enabled, applied
+  2026-09-23) binds Solana wallet `HcEd6n…EVQS`; it needs funding.
+- **Settings that are fine on paper and not with money**: the daily spend cap
+  (0 = off), max open positions (0 = unlimited), every exit rule at 0 (the
+  GMGN stop at 70% is the only one on).
 - **The slippage tolerance is 30%.** Paper models the pool's impact; live
   would accept a fill up to 30% off.
 - **Live sells round to whole percents** (the swap takes no fraction).
-- **No safety net while the PC is off.** The runner was down from 05:58 to
-  17:25 one day. `gmgn.trailing_condition()` exists to attach GMGN's own
-  trailing stop to a buy (`--condition-orders`), and nothing uses it yet.
-- **Settings that are fine on paper and not with money**: the daily spend cap
-  (0 = off), max open positions (0 = unlimited) and every exit rule at 0.
+- The two weeks of paper in the list above have not happened yet.
