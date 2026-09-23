@@ -25,7 +25,7 @@ import time
 from typing import Any
 
 from . import (budget, chain, config, exits, find, gmgn, mimic, mirror,
-               positions, prices, settings, store, trade, wallets)
+               orders, positions, prices, settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
 #: When each kind of read last happened, per target, in-process. Kept out of
@@ -108,6 +108,8 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
     """Apply the exit engine to every open position."""
     done: list[str] = []
     for row in positions.open_positions(conn):
+        if orders.selling(conn, row["id"]):
+            continue           # a sell is already on its way; do not send another
         marked = positions.mark(conn, row)
         decision = exits.decide(marked, s)
         if not decision:
@@ -119,9 +121,11 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
             positions.raise_peak(conn, row["id"], decision.price)
         elif decision.action == exits.SELL:
             try:
-                trade.sell(conn, row["id"], s, reason=decision.reason, price=decision.price)
-                done.append(f"#{row['id']} {row['symbol']} sold on {decision.reason}: "
-                            f"{decision.detail}")
+                sold = trade.sell(conn, row["id"], s, reason=decision.reason,
+                                  price=decision.price)
+                done.append(f"#{row['id']} {row['symbol']} "
+                            + ("sold" if sold else "sell sent, waiting for confirmation")
+                            + f" on {decision.reason}: {decision.detail}")
             except MemeSolError as exc:
                 log(f"  ! could not sell #{row['id']}: {exc}")
     return done
@@ -138,21 +142,17 @@ def run_triggers(conn: sqlite3.Connection, s: Any) -> list[str]:
     plan = mirror.plan(conn, s)
 
     for order in plan.sells:
-        before = positions.get(conn, order.position_id)
         try:
-            trade.sell(conn, order.position_id, s, reason=order.reason,
-                       percent=order.percent, fraction=order.fraction)
+            # credit=True: the proceeds stay inside the operation, ready for a
+            # re-entry - net of the fee, and credited when the sale settles.
+            sold = trade.sell(conn, order.position_id, s, reason=order.reason,
+                              percent=order.percent, fraction=order.fraction,
+                              credit=True)
         except MemeSolError as exc:
             log(f"  ! could not copy the sell on #{order.position_id}: {exc}")
             continue
-        after = positions.get(conn, order.position_id)
-        if after and before:
-            # The proceeds stay inside the operation, ready for a re-entry -
-            # net of the fee, which is money that did not come back.
-            mimic.credit(conn, order.position_id,
-                         (after["proceeds_usd"] - before["proceeds_usd"])
-                         - (after["fees_usd"] - before["fees_usd"]))
-        done.append(f"sold {order.percent}% of #{order.position_id} - {order.detail}")
+        done.append(("sold" if sold else "sell sent, waiting for confirmation:")
+                    + f" {order.percent}% of #{order.position_id} - {order.detail}")
 
     for order in plan.adds:
         if trade.add(conn, order.position_id, order.usd, s, detail=order.detail):
@@ -403,6 +403,9 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
 
     stages = [
         ("price", lambda: _price(conn, s, force_poll)),
+        # Before the exits: a sell that has confirmed must close its position
+        # before the engine decides to sell it again.
+        ("order", lambda: trade.reconcile(conn)),
         ("chain", lambda: watch_chain(conn, s) if s.watch_chain else []),
         ("exit ", lambda: run_exits(conn, s)),
         ("copy ", lambda: run_triggers(conn, s)),

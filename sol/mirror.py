@@ -27,7 +27,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import gmgn, mimic, positions, prices, sizing, store, wallets
+from . import gmgn, mimic, orders, positions, prices, sizing, store, wallets
 from .errors import MemeSolError, RateLimited
 
 
@@ -239,7 +239,8 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
     adds: list = []
     out_of_calls = False
     now = store.now()
-    held = positions.held_tokens(conn)
+    # A live buy in flight holds its token already, as far as buying goes.
+    held = positions.held_tokens(conn) | orders.buying(conn)
     open_count = len(positions.open_positions(conn))
     spent_24h = positions.spent_since(conn, now - 86400)
 
@@ -261,6 +262,11 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
             continue
 
         mine = mimic.open_position_for(conn, event["address"], event["token_address"])
+
+        # A sell of mine is still waiting for confirmation: leave this event
+        # for the next cycle rather than send a second one on top of it.
+        if mine and orders.selling(conn, mine["id"]):
+            continue
 
         # --- the target sold something I am holding -------------------------
         if event["event_type"] == "sell":

@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import (budget, config, exits, find, gmgn, mimic, mirror, positions,
+from . import (budget, config, exits, find, gmgn, mimic, mirror, orders, positions,
                settings, sizing, store, tags, trade, verify, wallets)
 from .errors import MemeSolError
 
@@ -223,7 +223,10 @@ def state(conn: sqlite3.Connection) -> dict:
             "ORDER BY closed_at DESC LIMIT 20"),
         "skips": mirror.recent_skips(conn, 20),
         "rules": exits.describe(s),
-        "warnings": exits.warnings(s, all_targets),
+        "warnings": exits.warnings(s, all_targets) + [
+            f"A live {o['kind']} order ({o['order_id']}) never got a final answer from "
+            f"GMGN. Check the wallet on gmgn.ai: if it went through, the position "
+            f"is not in this book." for o in orders.unresolved(conn)],
         "settings": s.as_dict(),
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
