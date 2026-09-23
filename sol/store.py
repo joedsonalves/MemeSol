@@ -389,6 +389,7 @@ MIGRATIONS = (
     ("positions", "suspect_price", "REAL NOT NULL DEFAULT 0"),
     ("positions", "last_liquidity", "REAL NOT NULL DEFAULT 0"),
     ("target_activity", "quote", "TEXT NOT NULL DEFAULT ''"),
+    ("positions", "net_order_id", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

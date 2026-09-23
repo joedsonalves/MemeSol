@@ -22,7 +22,7 @@ import sqlite3
 import time
 from typing import Any
 
-from . import config, gmgn, mimic, orders, positions, prices, store
+from . import chain, config, gmgn, mimic, orders, positions, prices, store
 from .errors import BadResponse, MemeSolError, TradingRefused
 
 
@@ -71,6 +71,28 @@ def trading_wallet() -> str:
             _wallet = address
             return address
     raise TradingRefused(f"the API key has no {config.CHAIN} wallet bound to it")
+
+
+#: GMGN's minimum priority fee and tip on a swap that carries a strategy order.
+MIN_NET_FEE = 0.00001
+
+#: A position whose tokens have gone below this share of its quantity, without
+#: an order of mine, was sold outside the bot.
+OUTSIDE_SHARE = 0.99
+
+
+def _net(s: Any) -> dict:
+    """The swap arguments that attach GMGN's safety stop, or nothing."""
+    if not s.net_stoploss_pct:
+        return {}
+    return {
+        "condition_orders": gmgn.loss_stop_condition(float(s.net_stoploss_pct)),
+        # hold_amount: when it fires, it sells what is held THEN - after my own
+        # partial sells and scale-ins, not the amount of the first buy.
+        "sell_ratio_type": "hold_amount",
+        "priority_fee": max(float(s.priority_fee or 0), MIN_NET_FEE),
+        "tip_fee": max(float(s.tip_fee or 0), MIN_NET_FEE),
+    }
 
 
 def _slipped(price: float, slippage_pct: float, buying: bool) -> float:
@@ -165,11 +187,12 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
     try:
         sol_price = prices.sol_price()
         wallet = trading_wallet()
+        net = _net(s)
         submitted = gmgn.swap_buy(
             wallet, trigger.token_address,
             lamports=gmgn.to_lamports(ticket / sol_price),
             slippage=int(s.slippage_pct), anti_mev=bool(s.anti_mev),
-            priority_fee=float(s.priority_fee or 0))
+            **({"priority_fee": float(s.priority_fee or 0)} | net))
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
             raise BadResponse("swap returned no order_id")
@@ -184,7 +207,9 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
                      context={"address": trigger.address, "tx_hash": trigger.tx_hash,
                               "symbol": trigger.symbol, "price": price,
                               "target_price": trigger.target_price,
-                              "signal_at": trigger.signal_at})
+                              "signal_at": trigger.signal_at,
+                              "net_order_id": str(submitted.get("strategy_order_id") or ""),
+                              "net_wanted": bool(net)})
     final = orders.wait(order_id)
     if final is None:
         return None          # still in flight; reconcile() opens it when it lands
@@ -371,6 +396,17 @@ def settle(conn: sqlite3.Connection, row: dict, final: dict) -> Any:
             signal_at=ctx.get("signal_at"), paper=False, order_id=order_id,
             fees_usd=gas)
         mimic.fund(conn, position_id, row["usd"])
+        net_id = str(ctx.get("net_order_id") or final.get("strategy_order_id") or "")
+        if net_id:
+            store.update(conn, "positions", {"net_order_id": net_id}, "id = ?",
+                         (position_id,))
+            positions.log(conn, position_id, "net", 0,
+                          f"GMGN holds a safety stop for this position ({net_id})")
+        elif ctx.get("net_wanted"):
+            # GMGN creates it best-effort: the swap can succeed without it.
+            positions.log(conn, position_id, "net", 0,
+                          "GMGN did not create the safety stop - this position "
+                          "has no protection while the PC is off")
         orders.finish(conn, order_id, orders.CONFIRMED, position_id=position_id)
         return position_id
 
@@ -397,7 +433,68 @@ def settle(conn: sqlite3.Connection, row: dict, final: dict) -> Any:
     if ctx.get("credit"):
         mimic.credit(conn, row["position_id"], proceeds - gas)
     orders.finish(conn, order_id, orders.CONFIRMED)
+    if result and result["state"] == "closed":
+        cancel_net(conn, result)
     return result
+
+
+def cancel_net(conn: sqlite3.Connection, position: dict) -> None:
+    """Cancel GMGN's safety stop once the position is gone.
+
+    Best effort, and said out loud when it fails: an orphaned stop has nothing
+    left to sell, but it should not sit in the account looking like
+    protection for something.
+    """
+    net_id = position.get("net_order_id") or ""
+    if not net_id:
+        return
+    try:
+        gmgn.strategy_cancel(trading_wallet(), net_id)
+        positions.log(conn, position["id"], "net", 0, f"cancelled GMGN safety stop {net_id}")
+        store.update(conn, "positions", {"net_order_id": ""}, "id = ?", (position["id"],))
+    except MemeSolError as exc:
+        positions.log(conn, position["id"], "net", 0,
+                      f"could not cancel GMGN safety stop {net_id}: {exc} - "
+                      "cancel it on gmgn.ai")
+
+
+def sold_outside(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """Close what left the wallet without an order from me.
+
+    GMGN's safety stop sells on GMGN's servers, and a sale by hand on gmgn.ai
+    does too. Neither passes through this book, so the book would go on
+    guarding tokens that are gone - and the next copied sell would ask GMGN to
+    sell what is not there, which GMGN answers with an error it rate-limits
+    when repeated. The wallet's real balance, read off the chain, settles it:
+    whatever is missing is closed at the last price, and the log says the
+    proceeds are an estimate.
+    """
+    done: list[str] = []
+    live = [p for p in positions.open_positions(conn) if not p["paper"]]
+    if not live:
+        return done
+    wallet = trading_wallet()
+    url = s.rpc_url or chain.DEFAULT_RPC
+    for position in live:
+        if orders.selling(conn, position["id"]):
+            continue                       # my own sale is on its way
+        held = chain.token_balance(url, wallet, position["token_address"])
+        if held >= position["qty"] * OUTSIDE_SHARE:
+            continue
+        gone = position["qty"] - held
+        price = position["last_price"] or position["entry_price"]
+        result = positions.close(
+            conn, position["id"], price=price, proceeds_usd=price * gone,
+            reason="sold_outside", qty_sold=gone)
+        positions.log(conn, position["id"], "sold_outside", price,
+                      f"{gone:,.6g} tokens left the wallet without an order from this "
+                      "bot - GMGN's safety stop, or a sale by hand on gmgn.ai. "
+                      "Proceeds estimated at the last price.")
+        if result and result["state"] == "closed":
+            store.update(conn, "positions", {"net_order_id": ""}, "id = ?",
+                         (position["id"],))
+        done.append(f"#{position['id']} {position['symbol']}: {gone:,.6g} sold outside the bot")
+    return done
 
 
 def reconcile(conn: sqlite3.Connection) -> list[str]:

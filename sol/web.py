@@ -670,6 +670,9 @@ function renderPositions() {
         + (p.paper ? '<span class="tag">paper</span>' : '')
         + (p.bag_note ? '<span class="tag warn" title="' + esc(p.bag_note) + '">'
             + 'all out on 1st sell</span>' : '')
+        + (p.net_order_id ? '<span class="tag" title="GMGN holds a stop-loss for this '
+            + 'position on its own servers (' + esc(p.net_order_id) + '), so it acts '
+            + 'even with this PC off.">GMGN stop</span>' : '')
         + '<div class="dim sub">' + esc(exit) + esc(timestop) + esc(envelope) + '</div></td>'
       + '<td>' + qty(p.qty) + '</td>'
       + '<td>' + Number(p.entry_price).toPrecision(4) + '</td>'

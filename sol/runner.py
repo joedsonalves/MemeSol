@@ -349,6 +349,21 @@ def _price(conn: sqlite3.Connection, s: Any, force: bool) -> list[str]:
     return []
 
 
+#: How often live positions are checked against the wallet's real balance.
+OUTSIDE_EVERY_SEC = 60
+
+
+def _outside(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """Positions sold by GMGN's safety stop or by hand - live only, once a minute."""
+    if not trade.live_allowed(s)[0]:
+        return []
+    now = time.time()
+    if now - _last.get(("*", "outside"), 0.0) < OUTSIDE_EVERY_SEC:
+        return []
+    _last[("*", "outside")] = now
+    return trade.sold_outside(conn, s)
+
+
 def _now_and_then(key: str, line: str, every: float = 300.0) -> None:
     """Log a line, but the same line at most once per `every` seconds."""
     now = time.time()
@@ -406,6 +421,7 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
         # Before the exits: a sell that has confirmed must close its position
         # before the engine decides to sell it again.
         ("order", lambda: trade.reconcile(conn)),
+        ("net  ", lambda: _outside(conn, s)),
         ("chain", lambda: watch_chain(conn, s) if s.watch_chain else []),
         ("exit ", lambda: run_exits(conn, s)),
         ("copy ", lambda: run_triggers(conn, s)),

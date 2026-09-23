@@ -173,3 +173,97 @@ def test_a_buy_in_flight_counts_against_the_daily_cap(conn, monkeypatch):
     trade.buy(conn, trigger(), make_settings())
     assert positions.spent_since(conn, store.now() - 86400) == pytest.approx(50.0)
     assert positions.capital(conn, 1000.0)["free"] == pytest.approx(950.0)
+
+
+# --- GMGN's safety stop ---------------------------------------------------------------
+
+def capture_buy(monkeypatch, strategy_order_id="net-9"):
+    sent = {}
+
+    def swap_buy(*args, **kwargs):
+        sent.update(kwargs)
+        return {"order_id": "buy-1", "strategy_order_id": strategy_order_id}
+
+    monkeypatch.setattr(gmgn, "swap_buy", swap_buy)
+    return sent
+
+
+def test_a_live_buy_carries_gmgns_stop_for_when_the_pc_is_off(conn, monkeypatch):
+    # The runner was off for eleven hours once; nothing guarded anything.
+    sent = capture_buy(monkeypatch)
+    answers(monkeypatch, CONFIRMED_BUY)
+    position_id = trade.buy(conn, trigger(), make_settings(net_stoploss_pct=70))
+    import json
+    [order] = json.loads(sent["condition_orders"])
+    assert (order["order_type"], order["price_scale"], order["sell_ratio"]) == \
+        ("loss_stop", "70", "100")
+    assert sent["sell_ratio_type"] == "hold_amount"
+    assert sent["priority_fee"] >= 0.00001 and sent["tip_fee"] >= 0.00001
+    assert positions.get(conn, position_id)["net_order_id"] == "net-9"
+
+
+def test_zero_sends_no_stop(conn, monkeypatch):
+    sent = capture_buy(monkeypatch)
+    answers(monkeypatch, CONFIRMED_BUY)
+    trade.buy(conn, trigger(), make_settings(net_stoploss_pct=0))
+    assert "condition_orders" not in sent
+
+
+def test_a_stop_gmgn_did_not_create_is_said_out_loud(conn, monkeypatch):
+    capture_buy(monkeypatch, strategy_order_id="")
+    answers(monkeypatch, CONFIRMED_BUY)
+    position_id = trade.buy(conn, trigger(), make_settings(net_stoploss_pct=70))
+    events = [e["detail"] for e in store.rows(
+        conn, "SELECT detail FROM position_events WHERE position_id = ?", (position_id,))]
+    assert any("did not create the safety stop" in e for e in events)
+
+
+def test_selling_everything_cancels_the_stop_and_a_partial_sale_does_not(conn, monkeypatch):
+    cancelled = []
+    monkeypatch.setattr(gmgn, "strategy_cancel",
+                        lambda wallet, order_id: cancelled.append(order_id) or {})
+    position_id = live_position(conn)
+    store.update(conn, "positions", {"net_order_id": "net-9"}, "id = ?", (position_id,))
+    answers(monkeypatch, CONFIRMED_SELL)
+    trade.sell(conn, position_id, make_settings(), reason="manual", percent=50)
+    assert cancelled == []
+    monkeypatch.setattr(gmgn, "swap_sell", lambda *a, **k: {"order_id": "sell-2"})
+    trade.sell(conn, position_id, make_settings(), reason="manual", percent=100)
+    assert cancelled == ["net-9"]
+
+
+def test_the_old_trailing_helper_is_replaced_by_a_stop_that_can_fire():
+    import json
+    # price_scale on a loss stop is the drop from entry; "100 + trigger" never fired.
+    [order] = json.loads(gmgn.loss_stop_condition(70))
+    assert int(order["price_scale"]) < 100
+
+
+def test_tokens_that_left_the_wallet_close_the_position(conn, monkeypatch):
+    from sol import chain
+    position_id = live_position(conn)
+    monkeypatch.setattr(chain, "token_balance", lambda url, owner, mint: 0.0)
+    done = trade.sold_outside(conn, make_settings())
+    closed = positions.get(conn, position_id)
+    assert closed["state"] == "closed" and closed["exit_reason"] == "sold_outside"
+    assert done
+
+
+def test_a_partial_sale_by_hand_is_taken_off_the_position(conn, monkeypatch):
+    from sol import chain
+    position_id = live_position(conn)
+    monkeypatch.setattr(chain, "token_balance", lambda url, owner, mint: 400.0)
+    trade.sold_outside(conn, make_settings())
+    assert positions.get(conn, position_id)["qty"] == pytest.approx(400.0)
+
+
+def test_a_full_wallet_and_a_sale_of_mine_in_flight_are_left_alone(conn, monkeypatch):
+    from sol import chain
+    position_id = live_position(conn)
+    monkeypatch.setattr(chain, "token_balance", lambda url, owner, mint: 1000.0)
+    assert trade.sold_outside(conn, make_settings()) == []
+    answers(monkeypatch, {"status": "pending"})
+    trade.sell(conn, position_id, make_settings(), reason="manual", percent=100)
+    monkeypatch.setattr(chain, "token_balance", lambda url, owner, mint: 0.0)
+    assert trade.sold_outside(conn, make_settings()) == []
+    assert positions.get(conn, position_id)["state"] == "open"
