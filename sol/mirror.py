@@ -71,6 +71,22 @@ def _refuse(conn: sqlite3.Connection, event: dict, reason: str, detail: str = ""
     _mark_handled(conn, event)
 
 
+def _cancel(conn: sqlite3.Connection, triggers: list, trigger: "Trigger",
+            sell: dict) -> None:
+    """Take back a buy this plan was about to copy: the target is already out.
+
+    Recorded against the buy, which is the decision being reversed; the sell
+    that reversed it is named in the detail.
+    """
+    triggers.remove(trigger)
+    held_for = max(0, int(sell["timestamp"]) - int(trigger.signal_at))
+    store.skip(conn, "target_already_left", address=trigger.address,
+               token_address=trigger.token_address, symbol=trigger.symbol,
+               tx_hash=trigger.tx_hash,
+               detail=f"it sold everything {held_for}s after buying, before my "
+                      f"copy was placed - buying now would be buying its exit")
+
+
 def _who_holds(conn: sqlite3.Connection, event: dict, now: int) -> str:
     """Say who already holds this token, so the skip log is not misleading.
 
@@ -243,6 +259,10 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
     held = positions.held_tokens(conn) | orders.buying(conn)
     open_count = len(positions.open_positions(conn))
     spent_24h = positions.spent_since(conn, now - 86400)
+    # The buys this plan is about to copy, by target and token. None of them
+    # is a position until the plan has been carried out, so a sell of one of
+    # them later in this same batch must be judged against this, not the book.
+    opening: dict[tuple[str, str], Trigger] = {}
 
     for event in unhandled(conn):
         target = wallets.get(conn, event["address"])
@@ -270,6 +290,23 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
 
         # --- the target sold something I am holding -------------------------
         if event["event_type"] == "sell":
+            key = (event["address"], event["token_address"])
+            if not mine and mode != "newest_buy" and key in opening:
+                # It sold what this very plan is about to copy. Everything is
+                # decided before anything is bought, so the position does not
+                # exist yet - and judged against the book, this sell was
+                # dropped, leaving me in a token the target had already left.
+                if (event.get("fraction") or 0) >= mimic.EXIT_FRACTION:
+                    cancelled = opening.pop(key)
+                    _cancel(conn, triggers, cancelled, event)
+                    held.discard(event["token_address"])
+                    open_count -= 1
+                    spent_24h -= cancelled.ticket_usd
+                    _mark_handled(conn, event)
+                continue            # a partial sell waits for the position
+            if not mine and mode != "newest_buy" and orders.confirming_buy(
+                    conn, event["address"], event["token_address"]):
+                continue            # my live buy has not confirmed yet
             if not mine or mode == "newest_buy":
                 # newest_buy copies the entry and then thinks for itself.
                 _mark_handled(conn, event)
@@ -388,7 +425,7 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
                 _refuse(conn, event, "safety", why)
                 continue
 
-        triggers.append(Trigger(
+        trigger = Trigger(
             address=event["address"],
             tx_hash=event["tx_hash"],
             token_address=event["token_address"],
@@ -399,7 +436,9 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
             ticket_usd=ticket,
             mode=mode,
             sized_by=stake.basis + (f" ({stake.limited_by})" if stake.limited_by else ""),
-        ))
+        )
+        triggers.append(trigger)
+        opening[(event["address"], event["token_address"])] = trigger
         # Counted as committed the moment it becomes a trigger, so a burst in
         # one cycle cannot spend the same free capital twice.
         held.add(event["token_address"])

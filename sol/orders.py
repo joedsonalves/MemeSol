@@ -109,6 +109,20 @@ def buying(conn: sqlite3.Connection) -> set[str]:
         (PENDING, UNKNOWN))}
 
 
+def confirming_buy(conn: sqlite3.Connection, address: str, token: str) -> bool:
+    """Is a buy of this token, copied from this target, still waiting for GMGN?
+
+    Only `pending`: an order nobody could resolve needs a person, and holding
+    the target's later trades back behind it would never end.
+    """
+    for row in store.rows(conn, "SELECT context FROM orders WHERE kind = 'buy' "
+                                "AND status = ? AND token_address = ?",
+                          (PENDING, token)):
+        if context(row).get("address") == address:
+            return True
+    return False
+
+
 def selling(conn: sqlite3.Connection, position_id: int) -> dict | None:
     """A sell of this position still in flight, if there is one."""
     return store.row(
