@@ -73,7 +73,7 @@ def bag_note(s: Any, mode: str, bag_pct: float | None) -> str:
 
 
 def watching(position: dict, s: Any, mode: str = "", source: str = "",
-             bag_pct: float | None = None) -> str:
+             bag_pct: float | None = None, paused: bool = False) -> str:
     """What will take this position out, in words, for the dashboard.
 
     The line under every open position used to be "waiting for the stop-win"
@@ -98,10 +98,11 @@ def watching(position: dict, s: Any, mode: str = "", source: str = "",
     note = bag_note(s, mode, bag_pct)
     if note:
         parts.append(note)
+    held = " (paused - no new entries)" if paused else ""
     if mode == "proportional":
-        parts.insert(0, f"copying {who}'s sells")
+        parts.insert(0, f"copying {who}'s sells{held}")
     elif mode == "follow_exit":
-        parts.insert(0, f"leaves when {who} leaves")
+        parts.insert(0, f"leaves when {who} leaves{held}")
     elif not mode and position.get("source_address"):
         parts.insert(0, f"{who} is no longer followed - its sells are not copied")
     if not parts:

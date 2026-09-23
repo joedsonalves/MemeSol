@@ -106,7 +106,15 @@ def set_mode(conn: sqlite3.Connection, address: str, mode: str) -> None:
 
 
 def set_active(conn: sqlite3.Connection, address: str, active: bool) -> None:
-    """Pause or resume. History is never removed by this."""
+    """Pause or resume. History is never removed by this.
+
+    **Paused means no new entries - not abandoned positions.** A position I
+    copied from a target keeps following that target's sells while it is
+    open, paused or not. Pausing used to stop the chain watch on it entirely,
+    so the only way to stop copying a target's new buys was to also stop
+    seeing it leave the ones I already held. Remove a target once nothing of
+    it is left open.
+    """
     conn.execute("UPDATE targets SET active = ? WHERE address = ?",
                  (1 if active else 0, address.strip()))
 
@@ -132,6 +140,17 @@ def all_targets(conn: sqlite3.Connection) -> list[dict]:
 
 def active_targets(conn: sqlite3.Connection) -> list[dict]:
     return store.rows(conn, "SELECT * FROM targets WHERE active = 1 ORDER BY added_at")
+
+
+def watched_targets(conn: sqlite3.Connection) -> list[dict]:
+    """The targets whose transactions must be read: every active one, plus any
+    paused one that is still the source of a position I hold."""
+    return store.rows(
+        conn,
+        "SELECT * FROM targets t WHERE t.active = 1 OR EXISTS ("
+        "  SELECT 1 FROM positions p WHERE p.source_address = t.address "
+        "  AND p.state IN ('open', 'trailing')) "
+        "ORDER BY t.added_at")
 
 
 def get(conn: sqlite3.Connection, address: str) -> dict | None:

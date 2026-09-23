@@ -188,7 +188,7 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
         price = 0.0          # record the trade; the USD gate will see 0 and skip
 
     seen: list[str] = []
-    for target in wallets.active_targets(conn):
+    for target in wallets.watched_targets(conn):
         try:
             result = chain.watch(conn, url, target["address"], sol_price=price,
                                  min_sol=float(s.min_trade_sol or 0))
