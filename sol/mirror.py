@@ -125,7 +125,10 @@ def unhandled(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
         conn,
         "SELECT a.* FROM target_activity a "
         "JOIN targets t ON t.address = a.address "
-        "WHERE a.handled = 0 AND t.active = 1 "
+        "WHERE a.handled = 0 AND (t.active = 1 OR EXISTS ("
+        "  SELECT 1 FROM positions p WHERE p.source_address = a.address "
+        "  AND p.token_address = a.token_address "
+        "  AND p.state IN ('open', 'trailing'))) "
         "ORDER BY a.timestamp ASC LIMIT ?", (limit,))
 
 

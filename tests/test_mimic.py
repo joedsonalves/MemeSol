@@ -264,3 +264,41 @@ def test_a_target_swapping_my_token_into_another_is_a_copied_sell(conn):
     chain.record(conn, leg, sol_price=150.0, quote_prices={})
     order = mirror.plan(conn, make_settings(big_bag_exit_pct=0)).sells[0]
     assert (order.position_id, order.percent, order.fraction) == (pid, 40, 0.4)
+
+
+
+# --- paused means no new entries, not abandoned positions --------------------------
+
+def test_a_paused_target_is_still_watched_while_i_hold_its_position(conn):
+    set_mode(conn, "proportional")
+    hold(conn)
+    wallets.set_active(conn, TARGET, False)
+    assert TARGET in {t["address"] for t in wallets.watched_targets(conn)}
+
+
+def test_a_paused_target_with_nothing_open_is_not_watched(conn):
+    set_mode(conn, "proportional")
+    wallets.set_active(conn, TARGET, False)
+    assert wallets.watched_targets(conn) == []
+
+
+def test_a_paused_targets_sell_of_my_position_is_still_copied(conn):
+    # Found Hpo7 was due to be replaced while a position copied from it was
+    # open; pausing it used to leave that position following nobody.
+    set_mode(conn, "proportional")
+    pid = hold(conn)
+    wallets.set_active(conn, TARGET, False)
+    event(conn, kind="sell", fraction=0.25)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=0)).sells[0]
+    assert (order.position_id, order.percent) == (pid, 25)
+
+
+def test_a_paused_target_opens_nothing_new(conn):
+    set_mode(conn, "proportional")
+    wallets.set_active(conn, TARGET, False)
+    store.insert(conn, "target_activity", {
+        "tx_hash": "newbuy", "address": TARGET, "event_type": "buy",
+        "token_address": "SomeNewToken11111111111111111111111111111", "symbol": "NEW",
+        "token_amount": 100.0, "cost_usd": 900.0, "price_usd": 9.0,
+        "timestamp": store.now() - 5, "seen_at": store.now(), "balance_before": 0.0})
+    assert mirror.plan(conn, make_settings(), check_safety=False).opens == []

@@ -209,7 +209,8 @@ def state(conn: sqlite3.Connection) -> dict:
                                          row["target_bag_pct"])
         row["watching"] = exits.watching(
             row, s, mode=source.get("mirror_mode", ""),
-            source=source.get("label") or (row["source_address"] or "")[:6])
+            source=source.get("label") or (row["source_address"] or "")[:6],
+            paused=bool(source) and not source.get("active", 1))
     return {
         "capital": positions.capital(conn, float(s.bankroll_usd)),
         "live": live,
