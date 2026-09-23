@@ -85,6 +85,25 @@ MIN_TRADE_SOL = 0.005
 #: good. The parsed shape of v1 is the one `parse_trade` already reads.
 MAX_TX_VERSION = 1
 
+#: How settled a transaction must be before the reader sees it.
+#:
+#: It was the node's default, `finalized`, which trails `confirmed` by 32
+#: slots - measured at 12.7 seconds on the public node. Every trade a target
+#: made reached the mirror thirteen seconds after it could have, and on a
+#: token its own buy is still pushing up, the copy pays for each of them.
+#: `confirmed` means a supermajority of the cluster has voted for the block;
+#: it is what a wallet shows as done.
+COMMITMENT = "confirmed"
+
+#: How long a transaction the node lists but will not serve is waited for.
+#:
+#: At `confirmed`, the node that answers `getTransaction` can be a moment
+#: behind the one that listed the signature, and it answers null. A null was
+#: read as "no such transaction" and the cursor walked past it - a trade lost
+#: without a line in the log. A fresh one now stops the walk and the next pass
+#: asks again; only one still missing after this long is let go, and said.
+MISSING_GRACE_SEC = 120
+
 
 @dataclass(frozen=True)
 class Trade:
@@ -124,8 +143,12 @@ TX_BATCH = 5
 def _post(url: str, payload: Any, what: str, timeout: int = 25) -> Any:
     """Send one JSON-RPC body - a call or a list of calls - and parse the answer."""
     body = json.dumps(payload).encode()
+    # A User-Agent, because Python's default one is refused outright by the
+    # nodes behind Cloudflare - PublicNode answered 403 to every request
+    # without it, so pointing RPC_URL there would have blinded the reader.
     request = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"})
+        url, data=body, headers={"Content-Type": "application/json",
+                                 "User-Agent": "MemeSol/0.1"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.load(response)
@@ -161,7 +184,8 @@ def signatures(url: str, wallet: str, limit: int = 20,
     the runner off - lost its oldest ones: the walk started in the middle and
     the cursor stepped over everything before it.
     """
-    options: dict[str, Any] = {"limit": max(1, min(int(limit), PAGE))}
+    options: dict[str, Any] = {"limit": max(1, min(int(limit), PAGE)),
+                               "commitment": COMMITMENT}
     if until:
         options["until"] = until
     if before:
@@ -170,7 +194,10 @@ def signatures(url: str, wallet: str, limit: int = 20,
 
 
 def _tx_params(signature: str) -> list:
-    return [signature, {"encoding": "jsonParsed",
+    # The same commitment as the listing: a transaction listed at `confirmed`
+    # and asked for at the default `finalized` comes back null for thirteen
+    # seconds, which is exactly the gap this reads at `confirmed` to close.
+    return [signature, {"encoding": "jsonParsed", "commitment": COMMITMENT,
                         "maxSupportedTransactionVersion": MAX_TX_VERSION}]
 
 
@@ -510,6 +537,17 @@ def new_trades(url: str, wallet: str, since: str = "",
                 stuck = f"stopped before {signature[:8]}: {why}"[:300]
                 break
             tx = read[signature]
+            if tx is None:
+                listed_ago = int(time.time()) - int(row.get("blockTime") or time.time())
+                if listed_ago < MISSING_GRACE_SEC:
+                    # Listed, not served yet: wait for it rather than pass it.
+                    # One wording for every such wait, so the log says it once
+                    # in five minutes and not once per transaction.
+                    stuck = (f"waiting for the node: {signature[:8]} is listed "
+                             f"but not served yet")
+                    break
+                stuck = (f"gave up on {signature[:8]}: the node listed it "
+                         f"{listed_ago}s ago and never served it")
             if tx:
                 trades.extend(parse_swap(tx, wallet, min_sol=min_sol))
         newest = signature
