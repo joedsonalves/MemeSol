@@ -43,7 +43,11 @@ CREATE TABLE IF NOT EXISTS targets (
     note           TEXT NOT NULL DEFAULT '',
     -- newest signature already read off the chain for this wallet, so a quiet
     -- wallet costs one call that returns nothing instead of a page to re-read
-    last_signature TEXT NOT NULL DEFAULT ''
+    last_signature TEXT NOT NULL DEFAULT '',
+    -- when the chain was last read for it, and why that read stopped short
+    -- (empty when it did not) - the log said it, the dashboard could not
+    chain_read_at  INTEGER,
+    chain_note     TEXT NOT NULL DEFAULT ''
 );
 
 -- Append-only. One row per token per read.
@@ -390,6 +394,8 @@ MIGRATIONS = (
     ("positions", "last_liquidity", "REAL NOT NULL DEFAULT 0"),
     ("target_activity", "quote", "TEXT NOT NULL DEFAULT ''"),
     ("positions", "net_order_id", "TEXT NOT NULL DEFAULT ''"),
+    ("targets", "chain_read_at", "INTEGER"),
+    ("targets", "chain_note", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

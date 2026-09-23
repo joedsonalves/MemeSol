@@ -583,6 +583,22 @@ def set_cursor(conn: sqlite3.Connection, wallet: str, signature: str) -> None:
                  (signature, wallet))
 
 
+def note_read(conn: sqlite3.Connection, wallet: str, note: str = "",
+              read: bool = True) -> None:
+    """Say how the last read of this wallet went, where the dashboard can see it.
+
+    `read` is False when the node refused the listing itself: the time of the
+    last good read stays where it was, so a wallet nobody has been able to
+    read for ten minutes shows ten minutes, not "just now".
+    """
+    if read:
+        conn.execute("UPDATE targets SET chain_read_at = ?, chain_note = ? "
+                     "WHERE address = ?", (store.now(), note[:300], wallet))
+    else:
+        conn.execute("UPDATE targets SET chain_note = ? WHERE address = ?",
+                     (note[:300], wallet))
+
+
 def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
            symbol: str = "", quote_prices: dict[str, float] | None = None) -> bool:
     """Write a chain-read trade in the same shape the GMGN reader uses.
@@ -634,6 +650,7 @@ def watch(conn: sqlite3.Connection, url: str, wallet: str,
     written = sum(record(conn, t, sol_price, quote_prices=quote_prices) for t in trades)
     if newest:
         set_cursor(conn, wallet, newest)
+    note_read(conn, wallet, stuck or (f"catching up, {behind} to read" if behind else ""))
     lag = (int(time.time()) - trades[-1].timestamp) if trades else None
     return {"wallet": wallet, "seen": len(trades), "new": written,
             "newest_lag_sec": lag, "stuck": stuck, "behind": behind}
