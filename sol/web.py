@@ -1005,7 +1005,56 @@ async function removeTarget(address) {
   catch (e) { toast(e.message); }
 }
 
+// The page refreshes every eight seconds and renderSettings rebuilt the whole
+// form from the server's values. Changing 70 to 0 and scrolling down to the
+// save button took longer than that, so the field went back to 70 on the way -
+// the same thing Memetic went through. Two fixes, both needed: the form is not
+// rebuilt while it is being used, and a field saves itself when it changes, so
+// there is nothing left to lose.
+let editing = 0;              // when the last keystroke landed
+const dirty = new Set();      // fields changed but not saved yet
+const saving = {};            // one pending save per field
+
+function settingsBusy() {
+  const el = document.activeElement;
+  return dirty.size > 0
+    || (el && el.id && el.id.indexOf("set-") === 0)
+    || (Date.now() - editing) < 4000;
+}
+
+function fieldOf(key) { return S.fields.find(f => f.key === key); }
+
+function valueOf(el, f) {
+  return f.kind === "bool" ? (el.checked ? 1 : 0) : el.value;
+}
+
+// `change` fires when the field loses focus with a new value (at once for a
+// checkbox or a list). Typing also saves after a short pause, per field, so a
+// value typed and left in focus is not lost either - and the pause means "10"
+// is never saved as "1" on the way.
+function saveOne(key, delay) {
+  const el = $("set-" + key), f = fieldOf(key);
+  if (!el || !f) return;
+  dirty.add(key);
+  clearTimeout(saving[key]);
+  saving[key] = setTimeout(async () => {
+    const body = {};
+    body[key] = valueOf(el, f);
+    try {
+      const r = await post("/api/settings", body);
+      dirty.delete(key);
+      if (r.changed && r.changed.length) {
+        S.settings[key] = valueOf(el, f);
+        toast("Saved: " + r.changed.join(", "));
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+  }, delay);
+}
+
 function renderSettings() {
+  if (settingsBusy()) return;   // do not pull the form out from under a hand
   const byGroup = {};
   S.fields.forEach(f => (byGroup[f.group] = byGroup[f.group] || []).push(f));
   $("settings").innerHTML = S.groups.map(group =>
@@ -1028,7 +1077,14 @@ function renderSettings() {
     }).join("") + '</form>'
   ).join("") + '<div class="row" style="margin-top:14px">'
     + '<button onclick="saveSettings()">save settings</button>'
-    + '<span class="dim">takes effect on the next cycle — no restart</span></div>';
+    + '<span class="dim">each field saves itself when you leave it — the button '
+    + 'saves them all at once. Takes effect on the next cycle, no restart.</span></div>';
+  S.fields.forEach(f => {
+    const el = $("set-" + f.key);
+    if (!el) return;
+    el.oninput = () => { editing = Date.now(); saveOne(f.key, 1500); };
+    el.onchange = () => { editing = Date.now(); saveOne(f.key, 0); };
+  });
 }
 
 async function saveSettings() {
@@ -1040,6 +1096,8 @@ async function saveSettings() {
   });
   try {
     const result = await post("/api/settings", payload);
+    dirty.clear();
+    editing = 0;
     toast(result.changed.length ? "Saved: " + result.changed.join(", ") : "Nothing changed");
     load();
   } catch (e) { toast(e.message); }
