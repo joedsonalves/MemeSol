@@ -130,8 +130,19 @@ class Trade:
         return abs(self.sol_delta)
 
     def value_usd(self, sol_price: float) -> float:
-        """What the trade was worth: the SOL leg priced, plus any stablecoin leg."""
-        return self.sol_spent * (sol_price or 0.0) + abs(self.usd_delta)
+        """What the trade was worth: the SOL leg priced, plus any stablecoin leg.
+
+        Only what moved the way the side says counts. A buy is paid with what
+        left the wallet, a sell with what came back into it. Both legs were
+        taken as absolute values, so a sell that returned less than its fees -
+        9s6e dumping worthless tokens, 0.028 SOL poorer each time - read as a
+        sale worth $3.30, and that invented price went on into the big-bag
+        rule, which values the target's bag at the price it sold at.
+        """
+        direction = -1.0 if self.side == "buy" else 1.0
+        sol = max(0.0, direction * self.sol_delta)
+        usd = max(0.0, direction * self.usd_delta)
+        return sol * (sol_price or 0.0) + usd
 
 
 #: `getTransaction` calls sent in one POST. Measured by the sibling project on

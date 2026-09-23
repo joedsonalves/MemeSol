@@ -316,6 +316,21 @@ def test_a_buy_paid_in_usdc_carries_its_dollar_value():
     assert trade.value_usd(sol_price=150.0) == pytest.approx(300.0 + 0.0015)
 
 
+def test_a_sale_that_returned_less_than_its_fees_was_worth_nothing():
+    # 9s6e dumped worthless tokens and ended each one 0.028 SOL poorer; the
+    # absolute value made every one a $3.30 sale.
+    dump = chain.parse_trade(tx(before=1000, after=0, sol_delta=-0.028), WALLET)
+    assert dump.side == "sell"
+    assert dump.value_usd(sol_price=117.0) == 0.0
+
+
+def test_what_a_trade_was_worth_follows_its_side():
+    buy = chain.parse_trade(tx(before=0, after=500, sol_delta=-2.0), WALLET)
+    sell = chain.parse_trade(tx(before=500, after=0, sol_delta=+3.0), WALLET)
+    assert buy.value_usd(sol_price=100.0) == pytest.approx(200.0)
+    assert sell.value_usd(sol_price=100.0) == pytest.approx(300.0)
+
+
 def test_one_mint_in_two_accounts_is_summed():
     tx_ = tx_legs({}, {}, native_delta=0.5)
     tx_["meta"]["preTokenBalances"] = [
