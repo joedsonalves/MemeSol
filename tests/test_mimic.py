@@ -302,3 +302,85 @@ def test_a_paused_target_opens_nothing_new(conn):
         "token_amount": 100.0, "cost_usd": 900.0, "price_usd": 9.0,
         "timestamp": store.now() - 5, "seen_at": store.now(), "balance_before": 0.0})
     assert mirror.plan(conn, make_settings(), check_safety=False).opens == []
+
+
+# --- a sell that arrives before my copy of its buy exists --------------------------
+
+NEW = "FreshMint1111111111111111111111111111111111"
+
+
+def row(conn, *, kind, tx, age, fraction=None, cost=900.0):
+    store.insert(conn, "target_activity", {
+        "tx_hash": tx, "address": TARGET, "event_type": kind,
+        "token_address": NEW, "symbol": "NEW", "token_amount": 100.0,
+        "cost_usd": cost, "price_usd": 9.0, "timestamp": store.now() - age,
+        "seen_at": store.now(), "balance_before": 0.0 if kind == "buy" else 100.0,
+        "fraction": fraction})
+
+
+def handled(conn, tx):
+    return store.row(conn, "SELECT handled FROM target_activity WHERE tx_hash = ?",
+                     (tx,))["handled"]
+
+
+def test_a_buy_and_its_full_exit_in_one_batch_is_not_copied_at_all(conn):
+    # The plan decides everything before any position opens, so the sell was
+    # judged against a position that did not exist yet, marked handled and
+    # dropped - and I would hold a token the target had already left, with
+    # nothing left to take me out of it.
+    set_mode(conn, "proportional")
+    row(conn, kind="buy", tx="in", age=20)
+    row(conn, kind="sell", tx="out", age=5, fraction=1.0)
+    plan = mirror.plan(conn, make_settings(), check_safety=False)
+    assert plan.opens == [] and plan.sells == []
+    assert mirror.recent_skips(conn)[0]["reason"] == "target_already_left"
+    assert handled(conn, "in") == 1 and handled(conn, "out") == 1
+
+
+def test_a_partial_sell_right_after_the_buy_waits_for_my_position(conn):
+    set_mode(conn, "proportional")
+    row(conn, kind="buy", tx="in", age=20)
+    row(conn, kind="sell", tx="trim", age=5, fraction=0.4)
+    plan = mirror.plan(conn, make_settings(), check_safety=False)
+    assert [t.token_address for t in plan.opens] == [NEW]
+    assert handled(conn, "trim") == 0              # not dropped: next cycle
+
+    pid = positions.open_position(conn, token_address=NEW, symbol="NEW", qty=10,
+                                  entry_price=9.0, entry_cost_usd=50.0,
+                                  source_address=TARGET)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=0),
+                        check_safety=False).sells[0]
+    assert (order.position_id, order.percent) == (pid, 40)
+
+
+def test_a_sell_while_my_live_buy_is_still_confirming_waits_for_it(conn):
+    # Live, the position only exists once GMGN confirms the buy - cycles
+    # later. A sell in between was dropped the same way.
+    from sol import orders
+    set_mode(conn, "proportional")
+    orders.submitted(conn, "ord1", "buy", NEW, usd=50.0,
+                     context={"address": TARGET, "tx_hash": "in"})
+    row(conn, kind="sell", tx="half", age=5, fraction=0.5)
+    assert mirror.plan(conn, make_settings(), check_safety=False).sells == []
+    assert handled(conn, "half") == 0
+
+    pid = positions.open_position(conn, token_address=NEW, symbol="NEW", qty=10,
+                                  entry_price=9.0, entry_cost_usd=50.0,
+                                  source_address=TARGET, paper=False)
+    orders.finish(conn, "ord1", orders.CONFIRMED, position_id=pid)
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=0),
+                        check_safety=False).sells[0]
+    assert (order.position_id, order.percent) == (pid, 50)
+
+
+def test_a_sell_of_a_buy_that_never_resolved_is_not_held_back_forever(conn):
+    # An order nobody could resolve needs a person; holding every later event
+    # behind it would fill the mirror's queue and starve the other targets.
+    from sol import orders
+    set_mode(conn, "proportional")
+    orders.submitted(conn, "ord1", "buy", NEW, usd=50.0,
+                     context={"address": TARGET, "tx_hash": "in"})
+    orders.finish(conn, "ord1", orders.UNKNOWN, "no final answer")
+    row(conn, kind="sell", tx="half", age=5, fraction=0.5)
+    mirror.plan(conn, make_settings(), check_safety=False)
+    assert handled(conn, "half") == 1
