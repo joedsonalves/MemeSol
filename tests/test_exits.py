@@ -297,3 +297,14 @@ def test_the_dashboard_says_when_the_big_bag_rule_is_armed():
     quiet = exits.watching(make_position(source_address="3idd"), s,
                            mode="proportional", source="Found 3idd", bag_pct=2.0)
     assert "first sell" not in quiet
+
+
+def test_the_rules_table_lists_every_rule_that_can_sell():
+    # The GMGN safety stop and the big-bag rule were settings but missing from
+    # the table, so the stop could not be found where anyone would look.
+    rows = {r["rule"]: r for r in exits.describe(make_settings(net_stoploss_pct=70,
+                                                               big_bag_exit_pct=5))}
+    assert rows["GMGN safety stop"]["value"] == "-70%"
+    assert rows["All out when its bag is big"]["on"] is True
+    off = {r["rule"]: r for r in exits.describe(make_settings(net_stoploss_pct=0))}
+    assert off["GMGN safety stop"]["value"] == "off"

@@ -447,6 +447,8 @@ PAGE = r"""<!doctype html>
 
   <h2>Exit rules</h2>
   <div class="scroll"><table id="rules"></table></div>
+  <div class="dim" style="font-size:11px;margin-top:6px">Every one of these is a
+    setting: change it in <b>Settings</b> below, group <b>Exit</b>. 0 switches it off.</div>
 
   <h2>Targets</h2>
   <div id="targets"></div>
