@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import positions, store
+from .errors import MemeSolError
 
 #: Below this, a copied sell is noise - dust left behind by a rounding
 #: difference between its balance and mine, not an exit worth paying gas for.
@@ -174,6 +175,96 @@ def sell_order(conn: sqlite3.Connection, event: dict, position: dict,
     return SellOrder(position["id"], max(1, round(fraction * 100)), "target_sold",
                      f"the target sold {fraction * 100:.1f}% of its holding",
                      event["tx_hash"], fraction), ""
+
+
+#: At or under this share of what it last held, the target is out of a token.
+UNSEEN_EXIT_SHARE = 0.01
+
+#: Two readings at least this far apart must agree before a position follows
+#: an exit nobody saw: one empty answer from a node is not a sale.
+UNSEEN_CONFIRM_SEC = 60
+
+
+class UnseenExits:
+    """Positions whose target left the token without a sell I saw.
+
+    Every exit I copy comes from a transaction the chain reader parsed. One it
+    could not - a swap through a route it does not read, a stretch it never
+    listed, a bag moved to another wallet and sold from there - leaves my
+    position following a target that is already gone, with nothing to ever
+    take it out; every exit rule is at 0 on purpose. So the target's balance
+    of each token I copied from it is read off the chain now and then, for
+    free, and the position leaves once it is gone.
+
+    It acts only in the modes that copy the target's exits, only when the
+    target holds at most 1% of what it was last seen holding, only after a
+    second reading a minute later agrees, and never while a sell of the
+    target's is recorded and still waiting for the mirror.
+    """
+
+    def __init__(self) -> None:
+        self.checked: dict[int, float] = {}
+        self.out_since: dict[int, float] = {}
+
+    def check(self, conn: sqlite3.Connection, balance_of: Any, every_sec: float,
+              now: float) -> list[SellOrder]:
+        from . import wallets              # wallets does not import this module
+        orders: list[SellOrder] = []
+        for position in positions.open_positions(conn):
+            pid = position["id"]
+            target = wallets.get(conn, position["source_address"] or "")
+            if not target or target["mirror_mode"] not in FOLLOWS_SELLS:
+                continue
+            suspect = pid in self.out_since
+            wait = UNSEEN_CONFIRM_SEC if suspect else every_sec
+            if now - self.checked.get(pid, 0.0) < wait:
+                continue
+            if _sell_pending(conn, position):
+                continue                   # the reader saw it; the mirror will copy it
+            self.checked[pid] = now
+            try:
+                held = float(balance_of(position["source_address"],
+                                        position["token_address"]))
+            except MemeSolError:
+                continue                   # no answer is not an empty wallet
+            last = _last_held(conn, position)
+            if held > (last or 0.0) * UNSEEN_EXIT_SHARE:
+                self.out_since.pop(pid, None)
+                continue
+            first = self.out_since.setdefault(pid, now)
+            if now - first < UNSEEN_CONFIRM_SEC:
+                continue
+            self.out_since.pop(pid, None)
+            who = target.get("label") or position["source_address"][:6]
+            was = f"down from {last:,.6g}" if last else "and nothing on record"
+            orders.append(SellOrder(
+                pid, 100, "target_left_unseen",
+                f"{who} holds {held:,.6g} of {position['symbol'] or 'the token'}, "
+                f"{was}, and I never saw it sell - it left by a route the reader "
+                f"does not follow, so I follow it out", "", 1.0))
+        return orders
+
+
+def _last_held(conn: sqlite3.Connection, position: dict) -> float | None:
+    """The target's balance after its newest recorded trade in this token."""
+    row = store.row(
+        conn, "SELECT balance_after FROM target_activity WHERE address = ? "
+              "AND token_address = ? AND balance_after IS NOT NULL "
+              "AND event_type IN ('buy', 'sell') ORDER BY timestamp DESC LIMIT 1",
+        (position["source_address"], position["token_address"]))
+    return float(row["balance_after"]) if row else None
+
+
+def _sell_pending(conn: sqlite3.Connection, position: dict) -> bool:
+    """A sell of the target's in this token, recorded and not yet decided on -
+    or a sell of mine already on its way."""
+    from . import orders
+    if orders.selling(conn, position["id"]):
+        return True
+    return bool(store.row(
+        conn, "SELECT 1 FROM target_activity WHERE address = ? AND token_address = ? "
+              "AND event_type = 'sell' AND handled = 0 LIMIT 1",
+        (position["source_address"], position["token_address"])))
 
 
 def add_order(conn: sqlite3.Connection, event: dict, position: dict,

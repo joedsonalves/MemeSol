@@ -117,6 +117,14 @@ FIELDS: tuple[Field, ...] = (
           "and a copy that follows it sells into that drop. Applies to "
           "proportional and follow_exit, the modes that copy its sells. "
           "0 = off.", "%"),
+    Field("UNSEEN_EXIT_CHECK_MIN", "Exit", "float", 5.0, "Check the target still holds",
+          "Every this many minutes, read off the chain whether each target still "
+          "holds the tokens I copied from it. When it no longer does and I never "
+          "saw it sell - a swap the reader cannot parse, a gap in the reading, a "
+          "bag moved to another wallet - my position follows it out, once a "
+          "second reading a minute later agrees. Proportional and follow_exit "
+          "only, the modes that copy its exits. The chain read is free; no GMGN "
+          "call. 0 = off.", "min"),
     Field("NET_STOPLOSS_PCT", "Exit", "float", 70.0, "GMGN safety stop",
           "A stop-loss that GMGN holds on its own servers for every live buy, so "
           "it still acts when this PC is off - the runner once was, for eleven "
