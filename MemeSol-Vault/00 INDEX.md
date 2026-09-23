@@ -77,6 +77,8 @@ sell* do not transfer between them — see
 - [[measurements/What the EMBER transfers actually are]]
 - [[measurements/Choosing five more targets]] — the rule for picking a target,
   and the table it was applied to
+- [[measurements/Four entries in two days - is the bot following]] — 41 of 41
+  trades seen since the 09-22 fixes; four targets had gone quiet
 
 ## Decisions
 
