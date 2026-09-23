@@ -160,6 +160,103 @@ def test_the_reader_asks_for_version_1_transactions(monkeypatch):
     assert asked["maxSupportedTransactionVersion"] >= 1
 
 
+def test_the_reader_reads_at_confirmed_not_finalized(monkeypatch):
+    # The node's default is `finalized`, 32 slots - 12.7s - behind `confirmed`:
+    # every trade reached the mirror thirteen seconds late. The listing and the
+    # read must agree, or a listed transaction comes back null.
+    asked = []
+
+    def rpc(url, method, params, timeout=25):
+        asked.append(params[1])
+        return None
+
+    monkeypatch.setattr(chain, "_rpc", rpc)
+    chain.signatures("rpc", WALLET)
+    chain.transaction("rpc", "sig")
+    assert [a["commitment"] for a in asked] == ["confirmed", "confirmed"]
+
+
+def _served(monkeypatch, sigs, missing, listed_ago=5):
+    """Listed signatures with their block time; `missing` are listed but the
+    node serves null for them."""
+    import time as _time
+    at = int(_time.time()) - listed_ago
+
+    def signatures(url, wallet, limit=20, until="", before=""):
+        out = []
+        for s in sigs:
+            if s == until:
+                break
+            out.append({"signature": s, "err": None, "blockTime": at})
+        return out[:limit]
+
+    def transactions(url, wanted):
+        got = {}
+        for s in wanted:
+            if s in missing:
+                got[s] = None
+                continue
+            t = tx(before=0, after=10, sol_delta=-0.5)
+            t["transaction"]["signatures"] = [s]
+            got[s] = t
+        return got, ""
+
+    monkeypatch.setattr(chain, "signatures", signatures)
+    monkeypatch.setattr(chain, "transactions", transactions)
+
+
+def test_a_transaction_listed_but_not_served_yet_is_waited_for(monkeypatch):
+    # A null was "no such transaction", and the cursor walked past it - at
+    # `confirmed`, the node that serves it can be a moment behind the one
+    # that listed it, and that trade was gone without a word.
+    _served(monkeypatch, ["s3", "s2", "s1"], missing={"s2"})
+    trades, cursor, stuck, _ = chain.new_trades("rpc", WALLET)
+    assert [t.signature for t in trades] == ["s1"]
+    assert cursor == "s1"
+    assert stuck.startswith("waiting for the node")
+
+    _served(monkeypatch, ["s3", "s2", "s1"], missing=set())
+    trades, cursor, stuck, _ = chain.new_trades("rpc", WALLET, since=cursor)
+    assert [t.signature for t in trades] == ["s2", "s3"]
+    assert (cursor, stuck) == ("s3", "")
+
+
+def test_a_transaction_never_served_is_let_go_after_the_grace_and_said(monkeypatch):
+    _served(monkeypatch, ["s3", "s2", "s1"], missing={"s2"},
+            listed_ago=chain.MISSING_GRACE_SEC + 60)
+    trades, cursor, stuck, _ = chain.new_trades("rpc", WALLET)
+    assert [t.signature for t in trades] == ["s1", "s3"]
+    assert cursor == "s3"
+    assert stuck.startswith("gave up on s2")
+
+
+_REAL_POST = chain._post       # before the offline fixture replaces it
+
+
+def test_every_rpc_request_carries_a_user_agent(monkeypatch):
+    # PublicNode answers 403 to Python's default one; RPC_URL pointed there
+    # would have blinded the reader on its first call.
+    import io
+    import json as _json
+    sent = {}
+
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout=0):
+        sent.update(request.headers)
+        return Answer(_json.dumps({"result": []}).encode())
+
+    monkeypatch.setattr(chain, "_post", _REAL_POST)
+    monkeypatch.setattr(chain.urllib.request, "urlopen", urlopen)
+    chain.signatures("https://rpc.example", WALLET)
+    assert sent.get("User-agent", "").startswith("MemeSol")
+
+
 def test_why_the_walk_stopped_is_returned(monkeypatch):
     _feed(monkeypatch, ["s3", "s2", "s1"], fail={"s2"})
     _, cursor, stuck, _ = chain.new_trades("rpc", WALLET)
