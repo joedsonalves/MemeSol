@@ -36,8 +36,8 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **99** |
-| tests | **236 passing**, ~0.7s |
+| merged pull requests | **102** |
+| tests | **237 passing**, ~0.8s |
 | GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
 | targets | **7 active** — Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 paused until AQUA closes |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |
