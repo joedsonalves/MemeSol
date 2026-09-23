@@ -396,9 +396,14 @@ def swap_buy(wallet: str, token: str, lamports: int, slippage: int,
              anti_mev: bool = True, priority_fee: float = 0.0,
              condition_orders: str = "") -> dict:
     """Spend SOL on a token. `lamports` is the smallest unit, never SOL."""
+    # `--yes`: without it the CLI waits at an interactive prompt that a
+    # program never answers, and every live buy would hang until it timed out.
+    # The CLI accepts it only with GMGN_ALLOW_AUTOMATED_TRADES=1 set by the
+    # operator; `trade.live_allowed` checks that before anything gets here.
     args = ["swap", "--chain", config.CHAIN, "--from", wallet,
             "--input-token", SOL_MINT, "--output-token", token,
-            "--amount", str(int(lamports)), "--slippage", str(int(slippage))]
+            "--amount", str(int(lamports)), "--slippage", str(int(slippage)),
+            "--yes"]
     if anti_mev:
         args.append("--anti-mev")
     if priority_fee:
@@ -417,7 +422,8 @@ def swap_sell(wallet: str, token: str, percent: int, slippage: int,
     """
     args = ["swap", "--chain", config.CHAIN, "--from", wallet,
             "--input-token", token, "--output-token", SOL_MINT,
-            "--percent", str(int(percent)), "--slippage", str(int(slippage))]
+            "--percent", str(int(percent)), "--slippage", str(int(slippage)),
+            "--yes"]
     if anti_mev:
         args.append("--anti-mev")
     if priority_fee:

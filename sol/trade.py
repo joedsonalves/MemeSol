@@ -36,19 +36,39 @@ FINAL_BAD = ("failed", "expired", "cancelled", "canceled")
 
 
 def live_allowed(s: Any) -> tuple[bool, str]:
+    """Three locks, all of which must be open, each a different kind of act.
+
+    `LIVE_TRADING` is a click on the dashboard. `MEMESOL_ALLOW_LIVE=1` is a
+    decision made at the machine. `GMGN_ALLOW_AUTOMATED_TRADES=1` is GMGN's
+    own condition for a program to trade without a person answering its
+    prompt - without it every swap would stop at that prompt.
+    """
     if not s.live_trading:
         return False, "LIVE_TRADING is off - paper"
     if not config.ALLOW_LIVE:
         return False, "MEMESOL_ALLOW_LIVE is not 1 in the environment"
+    if not config.GMGN_AUTOMATION:
+        return False, ("GMGN_ALLOW_AUTOMATED_TRADES is not 1 in the environment - "
+                       "gmgn-cli would stop at its confirmation prompt")
     return True, ""
+
+
+#: The wallet bound to the API key, read once per process. It does not change
+#: while the runner runs, and reading it before every trade was one more GMGN
+#: call in the one moment where calls matter most.
+_wallet: str = ""
 
 
 def trading_wallet() -> str:
     """The wallet bound to the API key. Live trading has no meaning without it."""
+    global _wallet
+    if _wallet:
+        return _wallet
     bound = gmgn.wallets_bound()
     for entry in bound:
         address = entry.get("wallet_address") or entry.get("address") or ""
         if address:
+            _wallet = address
             return address
     raise TradingRefused("the API key has no wallet bound to it")
 
