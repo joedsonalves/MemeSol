@@ -87,3 +87,30 @@ that way would never have been seen leaving. Fixed in #90.
 **First chain readings on the cards** (small samples, 2-8 trades each): 3idd,
 DZ8T and BjWA 100% SOL; ECnH 46%, mDR9 0%, Hpo7 0% - the last three mostly
 USDC. Amber is a prompt to look, not a verdict; the sample is days, not weeks.
+
+## Three more swapped for SOL traders
+
+The cards and a chain re-read agreed: ECnH, mDR9 and Hpo7 paid mostly in
+USDC. Joedson asked for SOL wallets in their place. Screened sixteen with
+GMGN, then checked the finalists on the chain with the runner's own parser,
+which is what changed the answer twice:
+
+| wallet | on the chain | verdict |
+|---|---|---|
+| **9s6e4f** | 35 trades, all SOL; no tokens of its own | **added** |
+| **8xADTj** | 22 trades, all SOL; no tokens of its own | **added** |
+| **A2DnUc** | 22 trades, all SOL (GMGN had said 62%); no tokens of its own | **added** |
+| CMQgBR | 10 of 12 trades token-for-token (GMGN had said 99% SOL) | refused |
+| 8vwTtv | 15 of 15 in USDC | refused |
+| 3C97Fc | 1 trade in 64 transactions, in USDC | refused |
+| FJG2gx | all SOL, but **launched 242 tokens** | refused |
+| 7rnTq4 | all SOL, but **launched 174 tokens** | refused |
+| 6nG3H1 | all SOL, but launched 4 tokens and idle two days | refused |
+| 66yZAU | a quarter token-for-token, launched one | refused |
+
+GMGN's per-leg quote is a screen, not a verdict: it called CMQgBR a SOL
+trader and A2DnUc not. The chain decides.
+
+Hpo7 had a position open (AQUA, copied 17s behind it), so it was **paused,
+not removed** — paused now means no new entries while its open positions keep
+following its sells (#93). Remove it once AQUA is closed.
