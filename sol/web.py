@@ -103,6 +103,40 @@ def flow_counts(conn: sqlite3.Connection, address: str) -> dict:
     }
 
 
+#: Below this share of its volume in SOL, a target's card warns. It is the
+#: line I picked targets by after Found CAcP turned out to trade a tokenized
+#: Microsoft share against USDC and MSFTx - a display threshold, not a rule
+#: that moves money.
+SOL_SHARE_WARN = 80.0
+
+
+def currency_mix(conn: sqlite3.Connection, address: str, days: int = 7) -> dict:
+    """What a target paid with, by volume, over its chain-read trades.
+
+    SOL, a stablecoin, or another token (a token-for-token swap). Measured
+    from the chain rows that carry their quote, so it covers only trades read
+    since the quote was recorded and fills in as the target trades.
+    """
+    rows = store.rows(
+        conn,
+        "SELECT quote, cost_usd, tx_hash FROM target_activity WHERE address = ? "
+        "AND launchpad = 'chain' AND quote != '' AND event_type IN ('buy', 'sell') "
+        "AND timestamp >= ?", (address, store.now() - days * 86400))
+    volume = {"sol": 0.0, "stable": 0.0, "token": 0.0}
+    trades: set[str] = set()
+    for row in rows:
+        kind = ("sol" if row["quote"] == "SOL"
+                else "stable" if row["quote"] in ("USDC", "USDT") else "token")
+        volume[kind] += float(row["cost_usd"] or 0)
+        trades.add(row["tx_hash"])
+    total = sum(volume.values())
+    share = {k: (v / total * 100 if total else None) for k, v in volume.items()}
+    return {"trades": len(trades), "days": days, "sol_pct": share["sol"],
+            "stable_pct": share["stable"], "token_pct": share["token"],
+            "warn": bool(total) and share["sol"] < SOL_SHARE_WARN,
+            "warn_below": SOL_SHARE_WARN}
+
+
 def target_view(conn: sqlite3.Connection, target: dict) -> dict:
     holdings = latest_holdings(conn, target["address"])
     stats = latest_stats(conn, target["address"])
@@ -125,6 +159,7 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
         "modes": list(wallets.MODES),
         "mode_help": dict(wallets.MODE_HELP),
         "verification": verify.latest(conn, target["address"]),
+        "currency": currency_mix(conn, target["address"]),
     }
 
 
@@ -663,6 +698,21 @@ function renderRules() {
     + '</tbody></table>';
 }
 
+// What a target paid with, from the chain, over the last week. Warns under
+// the line targets are picked by: a wallet that pays in USDC or swaps token
+// for token is not the SOL memecoin trader this bot is built to follow.
+function paidIn(c) {
+  if (!c || !c.trades) return '<span class="dim" title="Measured from the chain as the '
+    + 'target trades; nothing read yet since the quote was recorded.">measuring</span>';
+  const tip = 'Last ' + c.days + ' days, ' + c.trades + ' trade(s) read off the chain: SOL '
+    + Math.round(c.sol_pct) + '%, stablecoin ' + Math.round(c.stable_pct) + '%, '
+    + 'token-for-token ' + Math.round(c.token_pct) + '% of volume. Targets are picked at '
+    + Math.round(c.warn_below) + '% SOL or more.';
+  return '<span class="' + (c.warn ? 'warn' : '') + '" title="' + esc(tip) + '">'
+    + Math.round(c.sol_pct) + '%</span> <span class="dim" style="font-size:11px">'
+    + c.trades + ' trade' + (c.trades === 1 ? '' : 's') + '</span>';
+}
+
 function renderTargets() {
   if (!S.targets.length) {
     $("targets").innerHTML = '<div class="empty">No targets yet.</div>' + targetForm();
@@ -680,6 +730,7 @@ function renderTargets() {
       ['SOL left', st.native_balance ? Number(st.native_balance).toFixed(1) : '-'],
       ['Holding now', usd(tot.value, 0)],
       ['Unrealized', '<span class="' + sign(tot.unrealized) + '">' + usd(tot.unrealized, 0) + '</span>'],
+      ['Paid in SOL', paidIn(t.currency)],
     ].map(([k, v]) => '<div class="card"><div class="k">' + k + '</div><div class="v">'
         + v + '</div></div>').join("");
 
