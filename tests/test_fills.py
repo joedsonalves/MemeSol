@@ -125,3 +125,37 @@ def test_the_order_carries_both_the_rounded_and_the_exact_share():
     event = {"fraction": 0.024, "tx_hash": "tx", "symbol": "X"}
     order, _ = mimic.sell_order(None, event, {"id": 1}, "proportional")
     assert (order.percent, order.fraction) == (2, 0.024)
+
+
+
+# --- the live locks ---------------------------------------------------------------
+
+def test_live_needs_all_three_locks(monkeypatch):
+    from sol import config
+    s = make_settings(live_trading=True)
+    monkeypatch.setattr(config, "ALLOW_LIVE", True)
+    monkeypatch.setattr(config, "GMGN_AUTOMATION", False)
+    live, why = trade.live_allowed(s)
+    assert not live and "GMGN_ALLOW_AUTOMATED_TRADES" in why
+    monkeypatch.setattr(config, "GMGN_AUTOMATION", True)
+    assert trade.live_allowed(s) == (True, "")
+    assert not trade.live_allowed(make_settings(live_trading=False))[0]
+
+
+def test_a_live_swap_does_not_wait_for_a_person(monkeypatch):
+    # Without --yes, gmgn-cli stops at an interactive prompt no program answers.
+    sent = []
+    monkeypatch.setattr(gmgn, "run", lambda *args, **kw: sent.append(args) or {})
+    gmgn.swap_buy("W", "T", lamports=1, slippage=10)
+    gmgn.swap_sell("W", "T", percent=50, slippage=10)
+    assert all("--yes" in args for args in sent)
+
+
+def test_the_bound_wallet_is_read_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(trade, "_wallet", "")
+    monkeypatch.setattr(gmgn, "wallets_bound",
+                        lambda: calls.append(1) or [{"wallet_address": "MyWallet"}])
+    assert trade.trading_wallet() == "MyWallet"
+    assert trade.trading_wallet() == "MyWallet"
+    assert len(calls) == 1

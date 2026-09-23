@@ -54,4 +54,11 @@ GMGN_CLI = _env("GMGN_CLI") or "gmgn-cli"
 #: in the dashboard, and a stray click on the toggle should not be enough.
 ALLOW_LIVE = _env("MEMESOL_ALLOW_LIVE", "0") == "1"
 
+#: GMGN's own catch, and the third lock. `gmgn-cli swap` asks for an
+#: interactive confirmation; a program can skip it with `--yes` only when the
+#: operator has set this in their own shell. This code reads it and never
+#: sets it - setting it here would turn GMGN's lock into mine and leave one
+#: lock where there should be two.
+GMGN_AUTOMATION = _env("GMGN_ALLOW_AUTOMATED_TRADES", "0") == "1"
+
 DATA.mkdir(parents=True, exist_ok=True)
