@@ -36,10 +36,10 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **92** |
-| tests | **209 passing**, ~0.6s |
+| merged pull requests | **94** |
+| tests | **213 passing**, ~0.7s |
 | GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
-| targets | **7** — Target 1, Found 3idd, ECnH, DZ8T, mDR9, Hpo7, BjWA |
+| targets | **7 active** — Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 paused until AQUA closes |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |
 
 ## Why nothing has traded live
@@ -48,9 +48,11 @@ Paper has now traded: 3idd's buys were caught 28s and 58s after it made them,
 and both paper positions are open. Live has not, for two separate reasons,
 and only one is a bug:
 
-1. **The key is read-only.** `gmgn-cli` was configured without Enable Trading,
-   because that requires 2FA bound to a fixed IP he does not have. Execution is
-   blocked until that is resolved.
+1. **The key is read-only, and no wallet is bound to it.** `gmgn-cli` was
+   configured without Enable Trading, because that requires 2FA bound to a
+   fixed IP he does not have, and `portfolio info` answers `{"wallets":[]}`.
+   The live path itself has gaps to close first — see
+   [[The line that changes when the money is real]].
 2. **No live signal has landed inside the 120s age gate.** The target holds for
    ~60 hours, so its buys are usually days old by the time we see them, and
    every trigger so far was refused `too_late`. That is the mirror working, not
