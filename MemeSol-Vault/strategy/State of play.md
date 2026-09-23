@@ -36,10 +36,10 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **88** |
-| tests | **199 passing**, ~0.6s |
+| merged pull requests | **92** |
+| tests | **209 passing**, ~0.6s |
 | GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
-| targets | **7** — Target 1, Found 3idd, ECnH, DZ8T, CAcP, mDR9, Hpo7 |
+| targets | **7** — Target 1, Found 3idd, ECnH, DZ8T, mDR9, Hpo7, BjWA |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |
 
 ## Why nothing has traded live
@@ -66,9 +66,12 @@ wallets and were removed on 2026-09-22 — see
 - **Found 3idd** `3idduYUkGUHjsm8EW2aESnHtvfqcTkHLCD1hi7r24i4V` — the
   big-shot profile: 1,364% ROI over 7d on a 29% win rate, best single token
   658x. Source of both paper positions.
-- **Five added on 2026-09-22** — ECnH, DZ8T, CAcP, mDR9, Hpo7, each checked
-  for copyable entry sizes, clones and self-launched tokens. The table and the
-  rule are in [[Choosing five more targets]].
+- **Five added on 2026-09-22** — ECnH, DZ8T, mDR9, Hpo7 and BjWA (which
+  replaced CAcP the same night: it paid mostly in a tokenized Microsoft share
+  and USDC). Each checked for copyable entry sizes, clones, self-launched
+  tokens and what it pays with. The table and the rule are in
+  [[Choosing five more targets]]. Each card shows "Paid in SOL" from the
+  chain; ECnH, mDR9 and Hpo7 start amber on small samples.
 - **BJu6 was removed**: it buys in ~$5 tranches, so its first buy never clears
   the conviction floor and it could never be copied.
 - **Target 1** below.
