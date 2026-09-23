@@ -248,3 +248,19 @@ def test_the_share_is_the_bag_before_the_sell_over_the_liquidity():
                             {"last_price": 1.0}, 40_000.0)
     assert share == pytest.approx(0.05)
     assert mimic.bag_share({"balance_before": None, "price_usd": 2.0}, {}, 40_000) is None
+
+
+def test_a_target_swapping_my_token_into_another_is_a_copied_sell(conn):
+    # The blind spot: the target leaves by swapping into another token, and
+    # proportional mode never saw it leave.
+    from sol import chain
+    set_mode(conn, "proportional")
+    pid = hold(conn)
+    leg = chain.Trade(signature="swap1", wallet=TARGET, side="sell", mint=TOKEN,
+                      amount=400.0, balance_before=1000.0, balance_after=600.0,
+                      fraction=0.4, sol_delta=0.0, timestamp=store.now() - 3,
+                      quote="PEPEtoken1111111111111111111111111111111111",
+                      quote_amount=9000.0)
+    chain.record(conn, leg, sol_price=150.0, quote_prices={})
+    order = mirror.plan(conn, make_settings(big_bag_exit_pct=0)).sells[0]
+    assert (order.position_id, order.percent, order.fraction) == (pid, 40, 0.4)

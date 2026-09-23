@@ -312,3 +312,58 @@ def test_a_wallet_seen_for_the_first_time_starts_from_now(monkeypatch):
     trades, cursor, _, _ = chain.new_trades("rpc", WALLET)
     assert cursor == "s25"
     assert [t.signature for t in trades] == [f"s{i}" for i in range(16, 26)]
+
+
+# --- token-for-token swaps -----------------------------------------------------
+
+OTHER = "PEPEtoken1111111111111111111111111111111111"
+
+
+def test_a_token_for_token_swap_becomes_a_sell_and_a_buy():
+    # Found Hpo7 and Found CAcP trade this way a lot; it was "too much moved".
+    swap = tx_legs({MINT: 1000.0, OTHER: 0.0}, {MINT: 750.0, OTHER: 5000.0},
+                   native_delta=-0.00002)
+    assert chain.parse_trade(swap, WALLET) is None
+    sell, buy = chain.parse_swap(swap, WALLET)
+    assert (sell.side, sell.mint, sell.fraction, sell.quote) == ("sell", MINT, 0.25, OTHER)
+    assert (buy.side, buy.mint, buy.quote, buy.quote_amount) == ("buy", OTHER, MINT, 250.0)
+    assert sell.fee_sol > 0 and buy.fee_sol == 0      # the fee counted once
+
+
+def test_leaving_a_position_by_swapping_it_away_is_a_full_exit():
+    swap = tx_legs({MINT: 1000.0}, {OTHER: 5000.0}, native_delta=-0.00002)
+    sell = chain.parse_swap(swap, WALLET)[0]
+    assert sell.side == "sell" and sell.fraction == 1.0
+
+
+def test_two_tokens_moving_the_same_way_is_not_a_swap():
+    # Adding or removing liquidity, not a position change I can mirror.
+    both_out = tx_legs({MINT: 1000.0, OTHER: 1000.0}, {MINT: 500.0, OTHER: 500.0},
+                       native_delta=-0.00002)
+    assert chain.parse_swap(both_out, WALLET) == []
+
+
+def test_two_tokens_beside_a_real_sol_leg_are_still_ambiguous():
+    mixed = tx_legs({MINT: 1000.0}, {OTHER: 5000.0}, native_delta=-1.5)
+    assert chain.parse_swap(mixed, WALLET) == []
+
+
+def test_a_single_token_trade_carries_its_quote():
+    paid_sol = tx_legs({}, {MINT: 10.0}, native_delta=-0.5)
+    paid_usdc = tx_legs({chain.USDC: 400.0}, {chain.USDC: 100.0, MINT: 10.0},
+                        native_delta=-0.00001)
+    assert chain.parse_swap(paid_sol, WALLET)[0].quote == "SOL"
+    assert chain.parse_swap(paid_usdc, WALLET)[0].quote == "USDC"
+
+
+def test_a_token_for_token_leg_is_valued_at_the_other_tokens_price(monkeypatch):
+    from sol import store
+    conn = store.connect(":memory:")
+    swap = tx_legs({MINT: 1000.0}, {MINT: 750.0, OTHER: 5000.0}, native_delta=-0.00002)
+    sell, buy = chain.parse_swap(swap, WALLET)
+    chain.record(conn, sell, sol_price=150.0, quote_prices={OTHER: 0.002})
+    chain.record(conn, buy, sol_price=150.0, quote_prices={})
+    rows = {r["event_type"]: r for r in store.rows(conn, "SELECT * FROM target_activity")}
+    assert rows["sell"]["cost_usd"] == pytest.approx(10.0)     # 5000 x $0.002
+    assert rows["sell"]["quote"] == OTHER
+    assert rows["buy"]["cost_usd"] == 0.0                      # unknown stays 0
