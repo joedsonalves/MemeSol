@@ -143,16 +143,29 @@ def _rpc(url: str, method: str, params: list, timeout: int = 25) -> Any:
     return payload.get("result")
 
 
+#: The most signatures one `getSignaturesForAddress` call returns.
+PAGE = 1000
+
+
 def signatures(url: str, wallet: str, limit: int = 20,
-               until: str = "") -> list[dict]:
+               until: str = "", before: str = "") -> list[dict]:
     """The wallet's recent transactions, newest first.
 
     `until` is the last signature already seen, so a quiet wallet costs one
-    call that returns an empty list rather than a page to re-read.
+    call that returns an empty list rather than a page to re-read. `before`
+    starts the page further back, for a backlog longer than one page.
+
+    The limit was clamped to 100 while the backlog asked for a thousand. The
+    node answers with the *newest* hundred after `until`, so a wallet more
+    than a hundred transactions behind - Found 3idd, after three hours with
+    the runner off - lost its oldest ones: the walk started in the middle and
+    the cursor stepped over everything before it.
     """
-    options: dict[str, Any] = {"limit": max(1, min(int(limit), 100))}
+    options: dict[str, Any] = {"limit": max(1, min(int(limit), PAGE))}
     if until:
         options["until"] = until
+    if before:
+        options["before"] = before
     return _rpc(url, "getSignaturesForAddress", [wallet, options]) or []
 
 
@@ -406,9 +419,29 @@ def parse_swap(tx: dict, wallet: str, min_sol: float = MIN_TRADE_SOL,
     return [sell, buy]
 
 
-#: The most signatures one `getSignaturesForAddress` call returns - how far
-#: behind a wallet can fall and still be caught up without a gap.
-BACKLOG = 1000
+#: How many pages back a backlog is followed: five thousand transactions,
+#: about a week of Found 3idd, which is 99% fee-share traffic signed by others.
+BACKLOG_PAGES = 5
+
+
+def unread(url: str, wallet: str, since: str,
+           pages: int = BACKLOG_PAGES) -> tuple[list[dict], bool]:
+    """Every signature after `since`, newest first, and whether that is all.
+
+    One page is the usual answer. A wallet further behind than one page is
+    followed back a page at a time until `since` is reached - the oldest
+    unread transactions are the ones the walk must start from, and they are
+    exactly the ones a single page leaves out.
+    """
+    found: list[dict] = []
+    before = ""
+    for _ in range(max(1, pages)):
+        page = signatures(url, wallet, limit=PAGE, until=since, before=before)
+        found.extend(page)
+        if len(page) < PAGE or not page[-1].get("signature"):
+            return found, True
+        before = page[-1]["signature"]
+    return found, False
 
 
 def new_trades(url: str, wallet: str, since: str = "",
@@ -447,8 +480,9 @@ def new_trades(url: str, wallet: str, since: str = "",
     not understand, and the second one does not pass: it cost two days of two
     wallets before anyone looked. The caller logs it.
     """
+    complete = True
     if since:
-        rows = signatures(url, wallet, limit=BACKLOG, until=since)
+        rows, complete = unread(url, wallet, since)
         ordered = list(reversed(rows))                 # oldest first
     else:
         rows = signatures(url, wallet, limit=max(max_transactions, 20))
@@ -462,7 +496,11 @@ def new_trades(url: str, wallet: str, since: str = "",
                                    if not r.get("err")])
 
     newest = since
-    stuck = ""
+    # Further behind than the pages reach: the walk starts from the oldest one
+    # it can see, and whatever lies before that is said, not skipped quietly.
+    stuck = ("" if complete else
+             f"more than {len(rows)} transactions behind: the ones before "
+             f"{ordered[0]['signature'][:8]} are out of reach")
     trades: list[Trade] = []
     for row in window:
         signature = row["signature"]

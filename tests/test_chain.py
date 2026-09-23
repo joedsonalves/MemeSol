@@ -75,15 +75,26 @@ def test_the_sol_floor_is_configurable():
 
 def _feed(monkeypatch, sigs, fail=()):
     """Signatures newest first, as the RPC returns them; `fail` raise 429."""
-    read = []
 
-    def signatures(url, wallet, limit=20, until=""):
+    def signatures(url, wallet, limit=20, until="", before=""):
         out = []
+        started = not before
         for s in sigs:
+            if not started:
+                started = s == before
+                continue
             if s == until:
                 break
             out.append({"signature": s, "err": None})
         return out[:limit]
+
+    monkeypatch.setattr(chain, "signatures", signatures)
+    return _reads(monkeypatch, fail)
+
+
+def _reads(monkeypatch, fail=()):
+    """Stub only the transaction reads: every one a buy. Returns what was read."""
+    read = []
 
     def transaction(url, signature):
         read.append(signature)
@@ -102,7 +113,6 @@ def _feed(monkeypatch, sigs, fail=()):
                 return got, str(exc)
         return got, ""
 
-    monkeypatch.setattr(chain, "signatures", signatures)
     monkeypatch.setattr(chain, "transactions", transactions)
     return read
 
@@ -303,6 +313,71 @@ def test_the_first_pass_says_how_far_behind_it_is(monkeypatch):
     trades, cursor, _, behind = chain.new_trades("rpc", WALLET, since="s0")
     assert [t.signature for t in trades][0] == "s1"
     assert (cursor, behind) == ("s10", 15)
+
+
+def _node(monkeypatch, sigs):
+    """The real `signatures()` against a node that pages the way Solana does:
+    newest first, at most `limit`, starting after `before`, stopping at `until`.
+    Returns the options of every listing asked for."""
+    asked = []
+
+    def rpc(url, method, params, timeout=25):
+        options = params[1]
+        asked.append(dict(options))
+        out, started = [], not options.get("before")
+        for s in sigs:
+            if not started:
+                started = s == options["before"]
+                continue
+            if s == options.get("until"):
+                break
+            out.append({"signature": s, "err": None})
+        return out[:options["limit"]]
+
+    monkeypatch.setattr(chain, "_rpc", rpc)
+    return asked
+
+
+def test_the_backlog_is_listed_a_full_page_at_a_time(monkeypatch):
+    # The listing was clamped to 100 while the backlog asked for 1000.
+    asked = _node(monkeypatch, [f"s{i}" for i in range(5, 0, -1)])
+    chain.unread("rpc", WALLET, since="s1")
+    assert asked[0]["limit"] == chain.PAGE == 1000
+
+
+def test_a_backlog_over_a_hundred_starts_from_its_oldest(monkeypatch):
+    # The node answers with the NEWEST `limit` after the cursor. Clamped to a
+    # hundred, a wallet 150 behind started its walk at s51, and the cursor
+    # stepped over s1-s50 for good - a sell among them is never copied.
+    _node(monkeypatch, [f"s{i}" for i in range(150, 0, -1)] + ["s0"])
+    read = _reads(monkeypatch)
+    trades, cursor, stuck, behind = chain.new_trades("rpc", WALLET, since="s0")
+    assert read[0] == "s1"
+    assert [t.signature for t in trades][0] == "s1"
+    assert (cursor, behind, stuck) == ("s10", 140, "")
+
+
+def test_a_backlog_out_of_reach_is_said_not_skipped_quietly(monkeypatch):
+    monkeypatch.setattr(chain, "PAGE", 10)
+    _node(monkeypatch, [f"s{i}" for i in range(80, 0, -1)] + ["s0"])
+    _reads(monkeypatch)
+    _, _, stuck, _ = chain.new_trades("rpc", WALLET, since="s0")
+    assert "out of reach" in stuck
+
+
+def test_a_backlog_longer_than_a_page_is_followed_back_page_by_page(monkeypatch):
+    monkeypatch.setattr(chain, "PAGE", 10)
+    _node(monkeypatch, [f"s{i}" for i in range(35, 0, -1)] + ["s0"])
+    rows, complete = chain.unread("rpc", WALLET, since="s0")
+    assert complete and len(rows) == 35
+    assert rows[-1]["signature"] == "s1"
+
+
+def test_a_backlog_beyond_the_last_page_says_so(monkeypatch):
+    monkeypatch.setattr(chain, "PAGE", 10)
+    _node(monkeypatch, [f"s{i}" for i in range(80, 0, -1)] + ["s0"])
+    rows, complete = chain.unread("rpc", WALLET, since="s0", pages=5)
+    assert not complete and len(rows) == 50
 
 
 def test_a_wallet_seen_for_the_first_time_starts_from_now(monkeypatch):
