@@ -71,3 +71,37 @@ def test_a_target_adopted_from_the_finder_follows_proportionally(conn):
 def test_the_mode_can_still_be_chosen(conn):
     wallets.add(conn, TARGET, mirror_mode="newest_buy")
     assert wallets.get(conn, TARGET)["mirror_mode"] == "newest_buy"
+
+
+# --- what a target pays with ------------------------------------------------------
+
+def _trade(conn, tx, quote, usd, token="Tok", kind="buy"):
+    store.insert(conn, "target_activity", {
+        "tx_hash": tx, "address": TARGET, "event_type": kind, "token_address": token,
+        "token_amount": 1.0, "cost_usd": usd, "timestamp": store.now() - 60,
+        "seen_at": store.now(), "launchpad": "chain", "quote": quote})
+
+
+def test_the_card_measures_what_a_target_pays_with(conn):
+    from sol import web
+    _trade(conn, "a", "SOL", 700.0)
+    _trade(conn, "b", "USDC", 200.0)
+    _trade(conn, "c", "PEPEmint", 100.0, kind="sell")
+    mix = web.currency_mix(conn, TARGET)
+    assert (mix["trades"], round(mix["sol_pct"]), round(mix["stable_pct"]),
+            round(mix["token_pct"])) == (3, 70, 20, 10)
+    assert mix["warn"] is True                 # under the 80% the targets are picked by
+
+
+def test_a_sol_trader_does_not_warn(conn):
+    from sol import web
+    _trade(conn, "a", "SOL", 900.0)
+    _trade(conn, "b", "USDC", 50.0)
+    assert web.currency_mix(conn, TARGET)["warn"] is False
+
+
+def test_rows_without_a_quote_are_not_guessed(conn):
+    from sol import web
+    _trade(conn, "a", "", 900.0)               # read before the quote was recorded
+    mix = web.currency_mix(conn, TARGET)
+    assert mix["trades"] == 0 and mix["warn"] is False
