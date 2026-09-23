@@ -19,7 +19,8 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
 ## Current state (2026-09-22)
 
 - **Seven targets**: Target 1, Found 3idd, and five chosen on 2026-09-22 —
-  ECnH, DZ8T, CAcP, mDR9, Hpo7. See [[measurements/Choosing five more targets]].
+  ECnH, DZ8T, mDR9, Hpo7, BjWA (BjWA replaced CAcP, which paid mostly in a
+  tokenized stock and USDC). See [[measurements/Choosing five more targets]].
   Four clones and BJu6 (uncopyable $5 tranches) were removed — see
   [[sessions/2026-09-22 - Seven targets become three]].
 - **The chain reader now sees all three.** Two of them sign version 1
@@ -28,7 +29,7 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
   come from Jupiter; GMGN is kept for judgement
   ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
 - **Phases 0 and 1 are done.** The bot reads its targets, the dashboard shows
-  everything, and there are **199 tests across 88 merged pull requests** —
+  everything, and there are **209 tests across 92 merged pull requests** —
   exit engine, FIND tab, wallet verification, the tag glossary, the scorecard.
 - First target `83kvTTxTJN5UDUTE2qutkVNqRmx2qkabNhPx8smLdsbN` is read live:
   +$89,328 realized over 7d, 100% win rate, **60h average hold** — which is why

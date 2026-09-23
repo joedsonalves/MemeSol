@@ -24,6 +24,8 @@ repeated.
 4. **Not the house** — no tokens of its own (`portfolio created-tokens`).
 5. **Tags from the glossary** — `fomo` is the hardest style to copy; weighed
    against hold time.
+6. **What it pays with** — added after the first five: at least 80% of its
+   volume paid in SOL. Missing at first, and it let CAcP in (below).
 
 ## What was measured
 
@@ -31,7 +33,7 @@ repeated.
 |---|---|---|---|---|---|---|
 | **ECnH8T** | $53.5k | 12/13 | 0 | 111x, 3 moonshots | ~9 days | added |
 | **DZ8Tps** | $48.5k | 11/11 | 0 | 265x | ~9h | added |
-| **CAcPyB** | $54.3k | 2/2 ($1,735) | 0 | 68x | ~8 days | added |
+| **CAcPyB** | $54.3k | 2/2 ($1,735) | 0 | 68x | ~8 days | added, then **replaced**: paid in SOL for only ~22% of its volume |
 | **mDR91u** | $154k | 4/4 ($488–8,032) | 1 | 45.6x | ~110h | added, `fomo` |
 | **Hpo766** | $59.6k | 12/14 | 1 | 213x | ~3h | added, `fresh_wallet` + `fomo` |
 | 8R8q7H | $58k | 11/14 | 5 | 47x | ~15 days | **refused: launched 11 tokens, trades one** |
@@ -54,3 +56,34 @@ fetches.
 - Seven targets on the public RPC node throttle more often. A read that is
   throttled waits one cycle and loses nothing, but a private RPC in `RPC_URL`
   would remove the wait.
+
+## The currency check, the same night
+
+Joedson asked whether every target traded only with SOL. GMGN's activity
+carries each trade's quote token; by volume of their last 50 trades:
+
+| target | paid in SOL | what else |
+|---|---|---|
+| Target 1 | ~91% of memecoin volume | a little MET, tokenized stocks |
+| ECnH | ~85% | DOGE, PEPE swaps |
+| 3idd | ~77% | USDC, PUMP |
+| DZ8T | ~56% | 29% USDC, ARM, AAPLx |
+| Hpo7 | ~56% | USDC and many token-for-token swaps |
+| mDR9 | memecoins 100%, but 60% of volume is OMFG against USDC | |
+| CAcP | **~22%** | paid with MSFTx (a tokenized Microsoft share) and USDC |
+
+GMGN splits a routed swap into legs, so its "token" share runs high for
+everyone; the chain is the better ruler, and each target's card now carries
+it ("Paid in SOL", #91, amber under 80%).
+
+**CAcP was replaced by BjWA5R** — 100% of its volume in SOL, 6/7 first buys
+over $150, ~134h holds, best 34x, no tokens of its own, no clone. FJG2gx was
+the only other candidate over 80% SOL, with half its entries under the floor.
+
+The check also found the reader's blind spot: a token swapped straight into
+another token was not a trade to it, so a target leaving a copied position
+that way would never have been seen leaving. Fixed in #90.
+
+**First chain readings on the cards** (small samples, 2-8 trades each): 3idd,
+DZ8T and BjWA 100% SOL; ECnH 46%, mDR9 0%, Hpo7 0% - the last three mostly
+USDC. Amber is a prompt to look, not a verdict; the sample is days, not weeks.
