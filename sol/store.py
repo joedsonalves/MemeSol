@@ -281,6 +281,25 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- Live orders from submission to a final answer (sol/orders.py). Nothing
+-- becomes a position until its order here is confirmed, and nothing is
+-- called failed until GMGN says so.
+CREATE TABLE IF NOT EXISTS orders (
+    order_id      TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL,                 -- buy / add / sell
+    token_address TEXT NOT NULL,
+    position_id   INTEGER,
+    usd           REAL NOT NULL DEFAULT 0,       -- buy / add: what was spent
+    percent       INTEGER NOT NULL DEFAULT 0,    -- sell
+    reason        TEXT NOT NULL DEFAULT '',
+    context       TEXT NOT NULL DEFAULT '{}',    -- what settling it needs
+    status        TEXT NOT NULL DEFAULT 'pending',  -- pending/confirmed/failed/unknown
+    submitted_at  INTEGER NOT NULL,
+    checked_at    INTEGER,
+    settled_at    INTEGER,
+    detail        TEXT NOT NULL DEFAULT ''
+);
+
 -- One row, overwritten: is the runner alive and when did it last complete.
 CREATE TABLE IF NOT EXISTS heartbeat (
     id          INTEGER PRIMARY KEY CHECK (id = 1),

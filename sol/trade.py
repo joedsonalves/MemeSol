@@ -22,17 +22,9 @@ import sqlite3
 import time
 from typing import Any
 
-from . import config, gmgn, mimic, positions, prices, store
+from . import config, gmgn, mimic, orders, positions, prices, store
 from .errors import BadResponse, MemeSolError, TradingRefused
 
-#: How long to wait for an order to reach a final state before giving up on it.
-#: Giving up means "I do not know yet", never "it failed" - the position is not
-#: recorded, and the order id is kept so it can be reconciled later.
-CONFIRM_TIMEOUT_SEC = 90
-CONFIRM_POLL_SEC = 3
-
-FINAL_OK = ("confirmed", "successful", "success")
-FINAL_BAD = ("failed", "expired", "cancelled", "canceled")
 
 
 def live_allowed(s: Any) -> tuple[bool, str]:
@@ -121,28 +113,6 @@ def _gas_usd(report: dict) -> float:
         return 0.0
 
 
-def _await_final(order_id: str) -> dict:
-    """Poll an order until it is final, or raise.
-
-    A timeout raises rather than assuming failure: assuming failure on a swap
-    that later confirms would leave me holding an unmanaged position.
-    """
-    deadline = time.time() + CONFIRM_TIMEOUT_SEC
-    last: dict = {}
-    while time.time() < deadline:
-        last = gmgn.order_get(order_id)
-        status = str(last.get("status") or "").lower()
-        if status in FINAL_OK:
-            return last
-        if status in FINAL_BAD:
-            raise TradingRefused(f"order {order_id} came back {status}")
-        time.sleep(CONFIRM_POLL_SEC)
-    raise BadResponse(
-        f"order {order_id} did not reach a final state in {CONFIRM_TIMEOUT_SEC}s - "
-        "not recording a position for it; reconcile it by hand"
-    )
-
-
 def _fill_from_report(report: dict, fallback_price: float, ticket_usd: float) -> tuple[float, float]:
     """Actual quantity and price from a confirmed order, in human units."""
     amount = report.get("output_amount")
@@ -195,22 +165,22 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
             raise BadResponse("swap returned no order_id")
-        final = _await_final(order_id)
     except MemeSolError as exc:
+        # Nothing reached the chain: this one really did fail.
         store.skip(conn, "buy_failed", address=trigger.address,
                    token_address=trigger.token_address, symbol=trigger.symbol,
                    tx_hash=trigger.tx_hash, detail=str(exc))
         return None
 
-    report = final.get("report") or {}
-    qty, fill = _fill_from_report(report, price, ticket)
-    gas = _gas_usd(report)       # paid on top of the ticket, so it is cost too
-    return positions.open_position(
-        conn, token_address=trigger.token_address, symbol=trigger.symbol,
-        qty=qty, entry_price=fill, entry_cost_usd=ticket + gas,
-        source_address=trigger.address, source_tx_hash=trigger.tx_hash,
-        target_price=trigger.target_price, signal_at=trigger.signal_at,
-        paper=False, order_id=order_id, fees_usd=gas)
+    orders.submitted(conn, order_id, "buy", trigger.token_address, usd=ticket,
+                     context={"address": trigger.address, "tx_hash": trigger.tx_hash,
+                              "symbol": trigger.symbol, "price": price,
+                              "target_price": trigger.target_price,
+                              "signal_at": trigger.signal_at})
+    final = orders.wait(order_id)
+    if final is None:
+        return None          # still in flight; reconcile() opens it when it lands
+    return settle(conn, orders.get(conn, order_id), final)
 
 
 def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
@@ -253,23 +223,24 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
             raise BadResponse("scale-in returned no order_id")
-        final = _await_final(order_id)
     except MemeSolError as exc:
         mimic.credit(conn, position_id, usd)     # the money never left
         positions.log(conn, position_id, "failed", price, f"scale-in: {exc}")
         return False
 
-    report = final.get("report") or {}
-    qty, fill = _fill_from_report(report, price, usd)
-    gas = _gas_usd(report)
-    positions.add_to(conn, position_id, qty=qty, cost_usd=usd + gas, price=fill,
-                     detail=detail, fees_usd=gas)
-    return True
+    orders.submitted(conn, order_id, "add", position["token_address"], usd=usd,
+                     position_id=position_id, context={"price": price, "detail": detail})
+    final = orders.wait(order_id)
+    if final is None:
+        positions.log(conn, position_id, "pending", price,
+                      f"scale-in: order {order_id} sent, waiting for confirmation")
+        return True
+    return settle(conn, orders.get(conn, order_id), final) is not None
 
 
 def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
          percent: int = 100, price: float | None = None,
-         fraction: float | None = None) -> dict | None:
+         fraction: float | None = None, credit: bool = False) -> dict | None:
     """Sell a position, whole or in part. The manual button lands here too.
 
     `percent` is a share of what is currently held, which is what the dashboard
@@ -280,11 +251,22 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
     it - a target selling 2.4% became a 2% sell, a sixth too little, and every
     partial sell after it compounded the drift. Paper sells the exact share;
     live still has to round, because the swap takes whole percentages.
+
+    `credit` returns the cash that came back to the operation's idle balance -
+    a copied sell inside a running operation. It is done here, when the sale is
+    actually settled, so a live sell confirmed a few cycles later still credits
+    exactly once.
+
+    Returns the position after the sale, or None when a live order is still
+    waiting for confirmation.
     """
     position = positions.get(conn, position_id)
     if not position or position["state"] == "closed":
         return None
     percent = max(1, min(100, int(percent)))
+    if orders.selling(conn, position_id):
+        raise TradingRefused("a sell of this position is still waiting for "
+                             "confirmation")
 
     current = price
     if not current:
@@ -306,9 +288,13 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
         fill = _slipped(current, impact_pct(worth, _liquidity(position["token_address"]), s),
                         buying=False)
         gross = fill * qty_sold
-        return positions.close(conn, position_id, price=fill,
-                               proceeds_usd=gross, reason=reason,
-                               qty_sold=qty_sold, fees_usd=fee_of(gross, s))
+        fee = fee_of(gross, s)
+        result = positions.close(conn, position_id, price=fill,
+                                 proceeds_usd=gross, reason=reason,
+                                 qty_sold=qty_sold, fees_usd=fee)
+        if credit:
+            mimic.credit(conn, position_id, gross - fee)
+        return result
 
     try:
         wallet = trading_wallet()
@@ -319,23 +305,117 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
             raise BadResponse("sell returned no order_id")
-        final = _await_final(order_id)
     except MemeSolError as exc:
         positions.log(conn, position_id, "failed", current, f"{reason}: {exc}")
         raise
 
-    report = final.get("report") or {}
-    proceeds = 0.0
-    amount, decimals = report.get("output_amount"), report.get("output_token_decimals")
-    if amount not in (None, "", 0) and decimals not in (None, ""):
-        sol_out = float(amount) / (10 ** int(decimals))
-        try:
-            proceeds = sol_out * prices.sol_price()
-        except MemeSolError:
-            proceeds = current * qty_sold
-    else:
-        proceeds = current * qty_sold
+    orders.submitted(conn, order_id, "sell", position["token_address"],
+                     percent=percent, position_id=position_id, reason=reason,
+                     context={"qty_sold": qty_sold, "price": current, "credit": credit})
+    final = orders.wait(order_id)
+    if final is None:
+        positions.log(conn, position_id, "pending", current,
+                      f"{reason}: sell order {order_id} sent, waiting for confirmation")
+        return None
+    if orders.status_of(final) == "bad":
+        settle(conn, orders.get(conn, order_id), final)
+        raise TradingRefused(f"sell order {order_id} came back "
+                             f"{final.get('status')}")
+    return settle(conn, orders.get(conn, order_id), final)
 
-    return positions.close(conn, position_id, price=current, proceeds_usd=proceeds,
-                           reason=reason, qty_sold=qty_sold,
-                           fees_usd=_gas_usd(report))
+
+def settle(conn: sqlite3.Connection, row: dict, final: dict) -> Any:
+    """Apply an order's final answer to the book. Called once per order.
+
+    buy -> the new position's id; add -> the position id; sell -> the position
+    after the sale. None when the order failed or is not final.
+    """
+    verdict = orders.status_of(final)
+    if verdict == "wait" or row["status"] not in (orders.PENDING, orders.UNKNOWN):
+        return None
+    ctx = orders.context(row)
+    order_id, kind = row["order_id"], row["kind"]
+
+    if verdict == "bad":
+        why = f"order {order_id} came back {final.get('status')}"
+        orders.finish(conn, order_id, orders.FAILED, why)
+        if kind == "buy":
+            store.skip(conn, "buy_failed", address=ctx.get("address", ""),
+                       token_address=row["token_address"], symbol=ctx.get("symbol", ""),
+                       tx_hash=ctx.get("tx_hash", ""), detail=why)
+        elif kind == "add":
+            mimic.credit(conn, row["position_id"], row["usd"])   # the money never left
+            positions.log(conn, row["position_id"], "failed", 0, f"scale-in: {why}")
+        else:
+            positions.log(conn, row["position_id"], "failed", 0,
+                          f"{row['reason']}: {why}")
+        return None
+
+    report = final.get("report") or {}
+    gas = _gas_usd(report)
+    if kind == "buy":
+        qty, fill = _fill_from_report(report, float(ctx.get("price") or 0), row["usd"])
+        position_id = positions.open_position(
+            conn, token_address=row["token_address"], symbol=ctx.get("symbol", ""),
+            qty=qty, entry_price=fill, entry_cost_usd=row["usd"] + gas,
+            source_address=ctx.get("address", ""), source_tx_hash=ctx.get("tx_hash", ""),
+            target_price=float(ctx.get("target_price") or 0),
+            signal_at=ctx.get("signal_at"), paper=False, order_id=order_id,
+            fees_usd=gas)
+        mimic.fund(conn, position_id, row["usd"])
+        orders.finish(conn, order_id, orders.CONFIRMED, position_id=position_id)
+        return position_id
+
+    if kind == "add":
+        qty, fill = _fill_from_report(report, float(ctx.get("price") or 0), row["usd"])
+        positions.add_to(conn, row["position_id"], qty=qty, cost_usd=row["usd"] + gas,
+                         price=fill, detail=ctx.get("detail", ""), fees_usd=gas)
+        orders.finish(conn, order_id, orders.CONFIRMED)
+        return row["position_id"]
+
+    # sell
+    qty_sold = float(ctx.get("qty_sold") or 0)
+    current = float(ctx.get("price") or 0)
+    amount, decimals = report.get("output_amount"), report.get("output_token_decimals")
+    proceeds = current * qty_sold
+    if amount not in (None, "", 0) and decimals not in (None, ""):
+        try:
+            proceeds = float(amount) / (10 ** int(decimals)) * prices.sol_price()
+        except MemeSolError:
+            pass
+    result = positions.close(conn, row["position_id"], price=current,
+                             proceeds_usd=proceeds, reason=row["reason"],
+                             qty_sold=qty_sold, fees_usd=gas)
+    if ctx.get("credit"):
+        mimic.credit(conn, row["position_id"], proceeds - gas)
+    orders.finish(conn, order_id, orders.CONFIRMED)
+    return result
+
+
+def reconcile(conn: sqlite3.Connection) -> list[str]:
+    """Ask again about every order still in flight, and settle what has landed.
+
+    Runs every cycle, before the exits: a sell that confirmed must close its
+    position before the exit engine decides to sell it again.
+    """
+    done: list[str] = []
+    for row in orders.open_orders(conn):
+        if not orders.due(row):
+            continue
+        answer, error = orders.ask(row["order_id"])
+        if answer is not None and orders.status_of(answer) != "wait":
+            result = settle(conn, row, answer)
+            done.append(f"{row['kind']} order {row['order_id'][:10]} "
+                        f"{'settled' if result is not None else 'failed'}")
+            continue
+        if orders.age(row) >= orders.GIVE_UP_SEC:
+            orders.finish(conn, row["order_id"], orders.UNKNOWN,
+                          f"no final answer in {orders.GIVE_UP_SEC // 60} min - "
+                          "check the wallet on gmgn.ai" + (f" ({error})" if error else ""))
+            done.append(f"{row['kind']} order {row['order_id'][:10]} UNRESOLVED - "
+                        "check the wallet by hand")
+            continue
+        orders.touch(conn, row["order_id"], error or "still waiting")
+        if error and "rate" in error.lower():
+            break            # asking again during a cooldown only extends it
+    return done

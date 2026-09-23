@@ -229,6 +229,10 @@ def capital(conn: sqlite3.Connection, bankroll: float) -> dict[str, Any]:
     """Where the money is: deployed, free, realized to date, spent today."""
     live = [mark(conn, p) for p in open_positions(conn)]
     deployed = sum(p["entry_cost_usd"] for p in live)
+    # Buys still waiting for confirmation are money already out of the account.
+    deployed += store.row(
+        conn, "SELECT COALESCE(SUM(usd), 0) AS total FROM orders "
+              "WHERE kind = 'buy' AND status IN ('pending', 'unknown')")["total"]
     value = sum(p["value_usd"] for p in live)
     realized = store.row(
         conn, "SELECT COALESCE(SUM(realized_pnl), 0) AS total FROM positions")["total"]
@@ -267,7 +271,14 @@ def spent_since(conn: sqlite3.Connection, since: int) -> float:
     every partial sell, so summing it would make the day's spending shrink each
     time I took profit and quietly let me spend past the cap.
     """
-    return store.row(
+    opened = store.row(
         conn,
         "SELECT COALESCE(SUM(initial_cost_usd), 0) AS total FROM positions "
         "WHERE opened_at >= ?", (since,))["total"]
+    # A live buy still waiting for confirmation has spent its money already.
+    in_flight = store.row(
+        conn,
+        "SELECT COALESCE(SUM(usd), 0) AS total FROM orders "
+        "WHERE kind IN ('buy', 'add') AND status IN ('pending', 'unknown') "
+        "AND submitted_at >= ?", (since,))["total"]
+    return opened + in_flight
