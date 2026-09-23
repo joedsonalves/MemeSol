@@ -163,6 +163,71 @@ def target_view(conn: sqlite3.Connection, target: dict) -> dict:
     }
 
 
+#: A target with no trade for longer than this is quiet: nothing it does is
+#: going to become an entry. A display threshold, not a rule that moves money.
+QUIET_AFTER_SEC = 86400
+
+
+def following(conn: sqlite3.Connection, targets: list[dict]) -> list[dict]:
+    """Per target: is its chain being read, is it trading, and what became of it.
+
+    Four entries in two days, and the page could not say whether the bot was
+    not following or the targets were not buying. Both look like an empty
+    positions table. This is the answer in one row per target: when its
+    wallet was last read and whether that read got stuck, when it last traded,
+    what it did in the last day, and what I did about each of those trades -
+    copied, followed out, or refused and why.
+    """
+    now = store.now()
+    day = now - 86400
+    out: list[dict] = []
+    for target in targets:
+        address = target["address"]
+        last = store.row(
+            conn, "SELECT MAX(timestamp) AS at FROM target_activity WHERE address = ? "
+                  "AND event_type IN ('buy', 'sell')", (address,))["at"]
+        seen = {r["event_type"]: r["n"] for r in store.rows(
+            conn, "SELECT event_type, COUNT(*) AS n FROM target_activity "
+                  "WHERE address = ? AND event_type IN ('buy', 'sell') "
+                  "AND timestamp >= ? GROUP BY event_type", (address, day))}
+        entries = store.row(
+            conn, "SELECT COUNT(*) AS all_time, "
+                  "COALESCE(SUM(opened_at >= ?), 0) AS day FROM positions "
+                  "WHERE source_address = ?", (day, address))
+        # A copied sell closes with the target's reason on it: target_sold,
+        # target_exited or target_bag_too_big. My own exits carry theirs.
+        exits = store.row(
+            conn, "SELECT COUNT(*) AS n FROM position_events e JOIN positions p "
+                  "ON p.id = e.position_id WHERE p.source_address = ? "
+                  "AND e.kind = 'sold' AND e.at >= ? AND e.detail LIKE '%target_%'",
+            (address, day))["n"]
+        refused = store.rows(
+            conn, "SELECT reason, COUNT(*) AS n FROM skips WHERE address = ? "
+                  "AND at >= ? GROUP BY reason ORDER BY n DESC", (address, day))
+        holding = store.row(
+            conn, "SELECT COUNT(*) AS n FROM positions WHERE source_address = ? "
+                  "AND state IN ('open', 'trailing')", (address,))["n"]
+        out.append({
+            "address": address,
+            "label": target.get("label") or address[:6],
+            "active": bool(target.get("active")),
+            "mode": target.get("mirror_mode") or "",
+            "watched": bool(target.get("active")) or holding > 0,
+            "read_at": target.get("chain_read_at"),
+            "note": target.get("chain_note") or "",
+            "last_trade": last,
+            "quiet": not last or now - last > QUIET_AFTER_SEC,
+            "buys": seen.get("buy", 0),
+            "sells": seen.get("sell", 0),
+            "entries_day": entries["day"],
+            "entries_all": entries["all_time"],
+            "exits_day": exits,
+            "refused": refused,
+            "holding": holding,
+        })
+    return out
+
+
 def target_bag_pct(conn: sqlite3.Connection, position: dict) -> float | None:
     """What the source target still holds of this token, as % of liquidity.
 
@@ -216,6 +281,7 @@ def state(conn: sqlite3.Connection) -> dict:
         "live": live,
         "mode_reason": why,
         "targets": [target_view(conn, t) for t in all_targets],
+        "following": following(conn, all_targets),
         "positions": open_rows,
         "closed": store.rows(
             conn,
@@ -444,6 +510,9 @@ PAGE = r"""<!doctype html>
 
   <h2>My positions</h2>
   <div id="positions"></div>
+
+  <h2>Following</h2>
+  <div id="following"></div>
 
   <h2>Exit rules</h2>
   <div class="scroll"><table id="rules"></table></div>
@@ -697,6 +766,58 @@ function renderPositions() {
     + ['Token', 'Qty', 'Entry', 'Now', 'Cost', 'Value', 'P&L', 'P&L %', 'Fees', 'Age', '']
         .map(h => '<th>' + h + '</th>').join("")
     + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+// An empty positions table means one of two things: the bot is not reading
+// its targets, or its targets are not buying. Only this table tells them
+// apart - one row per target: is its chain being read, when did it last
+// trade, and what became of what it did in the last day.
+function renderFollowing() {
+  const rows = S.following || [];
+  if (!rows.length) { $("following").innerHTML = ''; return; }
+  const watched = rows.filter(f => f.watched);
+  const trading = watched.filter(f => !f.quiet).length;
+  const entries = rows.reduce((n, f) => n + f.entries_day, 0);
+  const exits = rows.reduce((n, f) => n + f.exits_day, 0);
+  const summary = 'Last 24h: ' + trading + ' of ' + watched.length + ' targets traded'
+    + (watched.length - trading ? ', ' + (watched.length - trading) + ' quiet' : '')
+    + ' · I copied ' + entries + ' entr' + (entries === 1 ? 'y' : 'ies')
+    + ' and followed ' + exits + ' exit' + (exits === 1 ? '' : 's') + '.';
+  const body = rows.map(f => {
+    let chain;
+    if (!f.watched) chain = '<span class="dim">not read - paused, nothing open</span>';
+    else if (!f.read_at) chain = '<span class="warn">not read yet</span>';
+    else chain = '<span class="' + (S.now - f.read_at > 120 ? 'down' : 'up') + '">read '
+      + ago(f.read_at) + ' ago</span>'
+      + (f.note ? '<div class="warn sub" title="' + esc(f.note) + '">'
+          + esc(f.note.slice(0, 70)) + '</div>' : '');
+    const last = f.last_trade
+      ? '<span class="' + (f.quiet ? 'warn' : '') + '">' + ago(f.last_trade) + ' ago'
+        + (f.quiet ? ' · quiet' : '') + '</span>'
+      : '<span class="warn">no trade seen</span>';
+    const refused = f.refused.length
+      ? f.refused.map(r => esc(r.reason) + ' <b>' + r.n + '</b>').join(' · ')
+      : '<span class="dim">-</span>';
+    return '<tr>'
+      + '<td><b title="' + esc(f.mode) + '">' + esc(f.label) + '</b>'
+        + (f.active ? '' : '<span class="tag warn">paused</span>') + '</td>'
+      + '<td>' + chain + '</td>'
+      + '<td>' + last + '</td>'
+      + '<td>' + f.buys + ' / ' + f.sells + '</td>'
+      + '<td>' + f.entries_day + ' in · ' + f.exits_day + ' out'
+        + '<div class="dim sub">' + f.entries_all + ' in all time</div></td>'
+      // The one cell that may wrap: a sentence in a cell that does not is how
+      // the positions table once pushed its sell buttons off the page.
+      + '<td class="dim" style="text-align:left;white-space:normal;min-width:180px">'
+        + refused + '</td>'
+      + '</tr>';
+  }).join("");
+  $("following").innerHTML = '<div class="dim" style="margin:-4px 0 8px">' + summary + '</div>'
+    + '<div class="scroll"><table><thead><tr>'
+    + ['Target', 'Chain', 'Last trade', '24h buys / sells', 'Copied 24h', 'Refused 24h']
+        .map((h, i) => '<th' + (i === 5 ? ' style="text-align:left"' : '') + '>' + h + '</th>')
+        .join("")
+    + '</tr></thead><tbody>' + body + '</tbody></table></div>';
 }
 
 function renderRules() {
@@ -1459,7 +1580,7 @@ async function load() {
         FLOW[t.address] = { kind: "trades", rows: t.flow.rows, more: t.flow.more };
     });
     renderWarnings(); renderCapital(); renderSizing(); renderApi();
-    renderPositions(); renderRules();
+    renderPositions(); renderFollowing(); renderRules();
     renderTargets(); renderFind(); renderSettings();
     renderSkips(); renderClosed();
   } catch (e) { toast("Could not reach the dashboard server: " + e.message); }
