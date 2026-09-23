@@ -117,6 +117,14 @@ FIELDS: tuple[Field, ...] = (
           "and a copy that follows it sells into that drop. Applies to "
           "proportional and follow_exit, the modes that copy its sells. "
           "0 = off.", "%"),
+    Field("NET_STOPLOSS_PCT", "Exit", "float", 70.0, "GMGN safety stop",
+          "A stop-loss that GMGN holds on its own servers for every live buy, so "
+          "it still acts when this PC is off - the runner once was, for eleven "
+          "hours. Sells everything if the price falls this far below entry. "
+          "Deep on purpose: it is a disaster brake, not an exit strategy, and a "
+          "tight one would cut the runners this bot is hunting. When the bot "
+          "sells everything itself, it cancels this order. Live only. 0 = off.",
+          "%"),
     Field("TIMESTOP_MIN", "Exit", "float", 0.0, "Time-stop",
           "Sell after this many minutes regardless of price. 0 = off.", "min"),
 
@@ -237,7 +245,12 @@ FIELDS: tuple[Field, ...] = (
           "ticket friction does not scale down, which is why this is never "
           "0 by default.", "%"),
     Field("PRIORITY_FEE", "Execution", "float", 0.0, "Priority fee",
-          "Extra SOL paid for inclusion. 0 = let GMGN decide.", "SOL"),
+          "Extra SOL paid for inclusion. 0 = let GMGN decide - except on a buy "
+          "that carries the GMGN safety stop, where GMGN requires at least "
+          "0.00001.", "SOL"),
+    Field("TIP_FEE", "Execution", "float", 0.00001, "Tip fee",
+          "SOL tip for the block builder. GMGN requires at least 0.00001 on a "
+          "buy that carries the GMGN safety stop.", "SOL"),
 )
 
 BY_KEY = {f.key: f for f in FIELDS}

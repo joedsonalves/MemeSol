@@ -479,6 +479,23 @@ def new_trades(url: str, wallet: str, since: str = "",
     return trades, newest, stuck, behind
 
 
+def token_balance(url: str, owner: str, mint: str) -> float:
+    """How much of `mint` the wallet holds right now, summed over its accounts.
+
+    Read off the chain, because the question is whether tokens left the
+    wallet without this bot sending them - and that is exactly what the bot's
+    own book cannot answer.
+    """
+    result = _rpc(url, "getTokenAccountsByOwner",
+                  [owner, {"mint": mint}, {"encoding": "jsonParsed"}]) or {}
+    total = 0.0
+    for account in result.get("value") or []:
+        info = (((account.get("account") or {}).get("data") or {})
+                .get("parsed") or {}).get("info") or {}
+        total += float((info.get("tokenAmount") or {}).get("uiAmount") or 0)
+    return total
+
+
 def cursor(conn: sqlite3.Connection, wallet: str) -> str:
     row = store.row(conn, "SELECT last_signature FROM targets WHERE address = ?",
                     (wallet,))

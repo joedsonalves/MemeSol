@@ -394,7 +394,8 @@ def to_lamports(sol: float) -> int:
 
 def swap_buy(wallet: str, token: str, lamports: int, slippage: int,
              anti_mev: bool = True, priority_fee: float = 0.0,
-             condition_orders: str = "") -> dict:
+             condition_orders: str = "", tip_fee: float = 0.0,
+             sell_ratio_type: str = "") -> dict:
     """Spend SOL on a token. `lamports` is the smallest unit, never SOL."""
     # `--yes`: without it the CLI waits at an interactive prompt that a
     # program never answers, and every live buy would hang until it timed out.
@@ -408,9 +409,19 @@ def swap_buy(wallet: str, token: str, lamports: int, slippage: int,
         args.append("--anti-mev")
     if priority_fee:
         args += ["--priority-fee", str(priority_fee)]
+    if tip_fee:
+        args += ["--tip-fee", str(tip_fee)]
     if condition_orders:
         args += ["--condition-orders", condition_orders]
+        if sell_ratio_type:
+            args += ["--sell-ratio-type", sell_ratio_type]
     return run(*args, timeout=120)
+
+
+def strategy_cancel(wallet: str, order_id: str) -> dict:
+    """Cancel a GMGN-held strategy order - the safety stop of a closed position."""
+    return run("order", "strategy", "cancel", "--chain", config.CHAIN,
+               "--from", wallet, "--order-id", order_id)
 
 
 def swap_sell(wallet: str, token: str, percent: int, slippage: int,
@@ -449,18 +460,18 @@ def wallets_bound() -> list[dict]:
     return payload if isinstance(payload, list) else []
 
 
-def trailing_condition(drawdown_pct: float, trigger_pct: float, sell_ratio: int = 100) -> str:
-    """A native trailing stop-loss, as the JSON `--condition-orders` wants.
+def loss_stop_condition(drop_pct: float) -> str:
+    """GMGN's own stop-loss, as `--condition-orders` wants it.
 
-    This is the safety net, not the primary: my own exit engine trails on my
-    tick and can explain itself afterwards, but it stops existing the moment
-    this machine is off. `price_scale` is the trigger as a percentage of entry,
-    `drawdown_rate` the callback from the peak.
+    `price_scale` on a loss stop is the DROP from entry: "70" fires at 30% of
+    the entry price. The helper this replaces built "100 + trigger" for a
+    trailing loss stop - read as a drop, that is more than 100% and never
+    fires. It was never called, which is the only reason it never cost
+    anything.
     """
     return json.dumps([{
-        "order_type": "loss_stop_trace",
+        "order_type": "loss_stop",
         "side": "sell",
-        "price_scale": str(int(100 + trigger_pct)),
-        "sell_ratio": str(int(sell_ratio)),
-        "drawdown_rate": str(int(drawdown_pct)),
+        "price_scale": str(int(round(drop_pct))),
+        "sell_ratio": "100",
     }])
