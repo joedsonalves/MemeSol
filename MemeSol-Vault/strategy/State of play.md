@@ -36,8 +36,8 @@ advice derived from Memetic data and he corrected it.
 
 | | |
 |---|---|
-| merged pull requests | **94** |
-| tests | **213 passing**, ~0.7s |
+| merged pull requests | **99** |
+| tests | **236 passing**, ~0.7s |
 | GMGN calls per hour | **~30** (prices and activity are off GMGN — ADR 005) |
 | targets | **7 active** — Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 paused until AQUA closes |
 | positions taken | **2, paper**, both from 3idd, both `proportional` |
@@ -48,11 +48,10 @@ Paper has now traded: 3idd's buys were caught 28s and 58s after it made them,
 and both paper positions are open. Live has not, for two separate reasons,
 and only one is a bug:
 
-1. **The key is read-only, and no wallet is bound to it.** `gmgn-cli` was
-   configured without Enable Trading, because that requires 2FA bound to a
-   fixed IP he does not have, and `portfolio info` answers `{"wallets":[]}`.
-   The live path itself has gaps to close first — see
-   [[The line that changes when the money is real]].
+1. **The key can trade now, but the wallet is empty.** A new key with Enable
+   Trading was applied on 2026-09-23; it binds Solana wallet `HcEd6n…EVQS`,
+   holding 0 SOL. The live path's blockers (#95-#98) are fixed; what is still
+   open is in [[The line that changes when the money is real]].
 2. **No live signal has landed inside the 120s age gate.** The target holds for
    ~60 hours, so its buys are usually days old by the time we see them, and
    every trigger so far was refused `too_late`. That is the mirror working, not
