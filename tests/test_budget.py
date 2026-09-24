@@ -48,3 +48,28 @@ def test_weights_charge_the_heaviest_route_when_unknown():
     # Guessing cheap is what gets you banned.
     assert budget.weight_of(("something", "new")) == budget.DEFAULT_WEIGHT
     assert budget.weight_of(("portfolio", "holdings")) == 2
+
+
+def test_the_routes_that_trade_are_charged_what_gmgn_charges():
+    # Guessed cheap exactly where it matters: a swap was 3 and costs 10, and
+    # `order get`, polled while a live order confirms, was 2 and costs 5.
+    assert budget.weight_of(("swap", "--chain")) == 10
+    assert budget.weight_of(("order", "get")) == 5
+    assert budget.weight_of(("order", "strategy", "create")) == 5
+    assert budget.weight_of(("order", "quote")) == 10
+
+
+def test_token_traders_is_not_the_default_three():
+    # One `market trending` and one `token traders` a second apart drew a 429.
+    assert budget.weight_of(("token", "traders")) == 5
+    assert budget.weight_of(("market", "trending")) == 3
+
+
+def test_a_call_heavier_than_the_free_bucket_waits_for_a_full_one():
+    # A swap (10) is heavier than the free plan's whole bucket (5): the best
+    # the local side can do is send it on a full bucket, never on a part one.
+    bucket = budget.Bucket("free")
+    bucket.charge(4)
+    assert bucket.wait_for(10) > 0
+    bucket.tokens, bucket.updated = bucket.capacity, bucket.updated
+    assert bucket.wait_for(10) == 0
