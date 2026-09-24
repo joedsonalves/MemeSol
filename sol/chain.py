@@ -31,6 +31,7 @@ call this path makes.
 
 from __future__ import annotations
 
+import http.client
 import json
 import sqlite3
 import time
@@ -167,9 +168,25 @@ def _post(url: str, payload: Any, what: str, timeout: int = 25) -> Any:
         raise MemeSolError(f"RPC {what}: HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise MemeSolError(f"RPC {what}: {type(exc).__name__}: {exc}") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        # urllib wraps a failure to connect, not a connection that drops
+        # while the answer is being read: that arrives raw, as
+        # RemoteDisconnected or IncompleteRead. Uncaught, it went past every
+        # stage's guard and ended the cycle - exits and copies included.
+        raise MemeSolError(f"RPC {what}: {type(exc).__name__}: {exc}") from exc
 
 
-def _rpc(url: str, method: str, params: list, timeout: int = 25) -> Any:
+#: How long one listing may take. A healthy one answers in under a second,
+#: a full page of a thousand in two or three. It was 25s, and one hung node
+#: then stalled the whole loop - no exit, no copy - for 25 seconds per wallet:
+#: four wallets in a row timed out four times on 2026-09-23/24, 100s each.
+LIST_TIMEOUT = 10
+
+#: How long a batch of `TX_BATCH` transactions may take. It was 45s.
+READ_TIMEOUT = 20
+
+
+def _rpc(url: str, method: str, params: list, timeout: int = LIST_TIMEOUT) -> Any:
     payload = _post(url, {"jsonrpc": "2.0", "id": 1, "method": method,
                           "params": params}, method, timeout=timeout)
     if isinstance(payload, dict) and payload.get("error"):
@@ -236,7 +253,7 @@ def transactions(url: str, sigs: list[str]) -> tuple[dict[str, dict | None], str
         batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
                   "params": _tx_params(sig)} for i, sig in enumerate(chunk)]
         try:
-            answer = _post(url, batch, "getTransaction", timeout=45)
+            answer = _post(url, batch, "getTransaction", timeout=READ_TIMEOUT)
         except MemeSolError as exc:
             return read, str(exc)
         if not isinstance(answer, list):

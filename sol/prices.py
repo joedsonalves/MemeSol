@@ -30,6 +30,7 @@ profit: measured on 40 tokens, 14 disagreed by more than 1.5x.
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -69,6 +70,10 @@ def _get(url: str, timeout: int = 20) -> Any:
     except urllib.error.HTTPError as exc:
         raise MemeSolError(f"Jupiter: HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise MemeSolError(f"Jupiter: {type(exc).__name__}: {exc}") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        # A connection dropped mid-answer arrives raw from urllib, and it
+        # ended the whole cycle once (see chain._post).
         raise MemeSolError(f"Jupiter: {type(exc).__name__}: {exc}") from exc
 
 
