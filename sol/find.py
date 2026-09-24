@@ -29,14 +29,14 @@ import sqlite3
 import time
 from typing import Any
 
-from . import gmgn, store, tags, wallets
+from . import config, gmgn, store, tags, wallets
 from .errors import MemeSolError, RateLimited
 
 #: The two trade streams. Cheap - one call each - but they only show whoever
 #: happened to trade in the last few minutes.
 STREAMS = ("smartmoney", "kol")
 
-GMGN_WALLET_URL = "https://gmgn.ai/sol/address/{address}"
+GMGN_WALLET_URL = "https://gmgn.ai/{chain}/address/{address}"
 
 
 def _num(value: Any, default: float = 0.0) -> float:
@@ -173,14 +173,17 @@ def profile_one(conn: sqlite3.Connection, s: Any) -> dict | None:
     """
     pending = store.row(
         conn,
-        "SELECT address FROM candidates WHERE status = 'shortlisted' "
+        "SELECT address, chain FROM candidates WHERE status = 'shortlisted' "
         "AND profiled_at IS NULL ORDER BY realized_profit DESC LIMIT 1")
     if not pending:
         return None
     address = pending["address"]
 
     try:
-        payload = gmgn.holdings(address, limit=50, include_closed=True)
+        # On the wallet's own chain: the bank keeps wallets from chains this
+        # bot does not copy yet, and profiling them later is what it is for.
+        payload = gmgn.holdings(address, limit=50, include_closed=True,
+                                chain=pending["chain"] or config.CHAIN)
     except RateLimited:
         return {"rate_limited": True}
     except MemeSolError:
@@ -422,9 +425,11 @@ def _gate(row: dict, s: Any) -> str:
 
 def screen(conn: sqlite3.Connection, s: Any, batch: int = 50) -> dict:
     """Price the candidates in batches and apply the arithmetic gates."""
+    # Only this bot's chain: the batch below is priced with `--chain` set to
+    # it, and a wallet from another chain in the same batch fails the call.
     pending = store.rows(
-        conn, "SELECT address FROM candidates WHERE status = 'new' LIMIT ?",
-        (batch,))
+        conn, "SELECT address FROM candidates WHERE status = 'new' AND chain = ? "
+              "LIMIT ?", (config.CHAIN, batch))
     if not pending:
         return {"screened": 0, "shortlisted": 0, "rejected": 0}
 
@@ -500,7 +505,8 @@ def shortlist(conn: sqlite3.Connection, limit: int = 40,
         "SELECT * FROM candidates WHERE status IN ('shortlisted', 'added') "
         f"ORDER BY {order} LIMIT ?", (limit,))
     for row in rows:
-        row["gmgn_url"] = GMGN_WALLET_URL.format(address=row["address"])
+        row["gmgn_url"] = GMGN_WALLET_URL.format(chain=row.get("chain") or config.CHAIN,
+                                                 address=row["address"])
     return rows
 
 
@@ -527,6 +533,50 @@ def counts(conn: sqlite3.Connection) -> dict:
     }
 
 
+def bank(conn: sqlite3.Connection, rows: list[dict], *, chain: str, period: str,
+         source: str) -> int:
+    """Keep screened wallets, from any chain, in the bank as shortlisted.
+
+    Each row is what a screen measured: `address`, `realized_profit`,
+    `total_profit`, `total_cost`, `roi`, `buys`, `sells`, and optionally
+    `tags`. They are stored unprofiled on purpose: the background profiler
+    takes shortlisted, unprofiled wallets of every chain one at a time, on the
+    wallet's own chain - which is the second look they are banked for.
+
+    A wallet already in the bank gets its numbers refreshed and keeps its
+    status: a dismissal or an adoption is not undone by being seen again.
+    Returns how many were new.
+    """
+    now = store.now()
+    added = 0
+    for row in rows:
+        address = str(row.get("address") or "").strip()
+        if not address:
+            continue
+        measured = {
+            "realized_profit": float(row.get("realized_profit") or 0),
+            "total_profit": float(row.get("total_profit") or 0),
+            "total_cost": float(row.get("total_cost") or 0),
+            "roi": float(row.get("roi") or 0),
+            "buys": int(row.get("buys") or 0),
+            "sells": int(row.get("sells") or 0),
+            "period": period, "screened_at": now, "last_seen": now,
+        }
+        if store.row(conn, "SELECT address FROM candidates WHERE address = ?",
+                     (address,)):
+            store.update(conn, "candidates", measured, "address = ?", (address,))
+            conn.execute("UPDATE candidates SET trades_seen = trades_seen + 1 "
+                         "WHERE address = ?", (address,))
+            continue
+        store.insert(conn, "candidates", {
+            **measured, "address": address, "chain": chain, "source": source,
+            "tags": str(row.get("tags") or ""), "trades_seen": 1,
+            "first_seen": now, "status": "shortlisted",
+        })
+        added += 1
+    return added
+
+
 def dismiss(conn: sqlite3.Connection, address: str) -> None:
     """Take a candidate off the shortlist without forgetting I saw it."""
     conn.execute(
@@ -541,6 +591,11 @@ def adopt(conn: sqlite3.Connection, address: str, label: str = "",
                           (address.strip(),))
     if not candidate:
         raise MemeSolError("that address is not on the candidate list")
+    if (candidate.get("chain") or config.CHAIN) != config.CHAIN:
+        raise MemeSolError(
+            f"this wallet trades on {candidate['chain']} - MemeSol copies "
+            f"{config.CHAIN} wallets only, so it stays in the bank until "
+            f"copying {candidate['chain']} is built")
     wallets.add(conn, address,
                 label=label or candidate["name"] or f"Found {address[:4]}",
                 allocation_usd=allocation_usd, mirror_mode=mirror_mode,
