@@ -35,10 +35,24 @@ def event(conn, *, kind="buy", fraction=None, tx="tx1", before=0.0):
         "fraction": fraction, "chain": "robinhood"})
 
 
+def fund_robinhood(conn, usd=300.0):
+    store.insert(conn, "conversions", {"at": 1, "from_chain": "sol", "to_chain": "robinhood",
+                                       "usd": usd, "fee_usd": 0.0, "paper": 1, "status": "done"})
+
+
 def test_a_robinhood_buy_becomes_a_trigger_on_robinhood(conn):
+    fund_robinhood(conn)
     event(conn)
     (trigger,) = mirror.plan(conn, make_settings(), check_safety=False).opens
     assert trigger.chain == "robinhood" and trigger.token_address == TOKEN
+
+
+def test_a_robinhood_buy_with_no_cash_on_robinhood_is_not_made(conn):
+    # An ETH buy cannot be paid with the SOL on Solana.
+    event(conn)
+    assert mirror.plan(conn, make_settings(), check_safety=False).opens == []
+    skip = mirror.recent_skips(conn)[0]
+    assert skip["reason"] == "no_stake" and "free cash on Robinhood Chain" in skip["detail"]
 
 
 def test_a_paused_chain_takes_no_new_entries(conn):
