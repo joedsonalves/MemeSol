@@ -246,22 +246,69 @@ def _watch_evm(conn: sqlite3.Connection, s: Any, chain_id: str,
     def quote_prices_for(mints):
         return {m: q.price for m, q in prices.fetch_on(chain_id, mints).items()}
 
+    name = chains.get(chain_id).name
     try:
         result = evm.watch(conn, chains.rpc_url(s, chain_id), chain_id, targets,
                            eth_price=price, min_eth=chains.min_trade(s, chain_id),
                            quote_prices_for=quote_prices_for)
     except MemeSolError as exc:
-        log(f"  ! {chains.get(chain_id).name} read failed: {exc}")
         for target in targets:
             chain.note_read(conn, target["address"], str(exc), read=False)
+        _evm_pass(chain_id, name, f"failed: {exc}")
         return []
     if result.get("stuck"):
         for target in targets:
             chain.note_read(conn, target["address"], result["stuck"], read=False)
-        _report_stuck(chain_id, chains.get(chain_id).name, result["stuck"])
+    _evm_pass(chain_id, name, result.get("stuck") or "")
     if result.get("new"):
-        return [f"{chains.get(chain_id).name}: {result['new']} trade(s)"]
+        return [f"{name}: {result['new']} trade(s)"]
     return []
+
+
+#: How long an EVM chain's reading may keep failing before it is news. The
+#: public Robinhood node refuses a pass now and then - a 429, a timeout - and
+#: the next pass, ten seconds later, reads the same range again: a delay, not
+#: a loss. Logged one by one, that was sixteen lines an hour (2026-09-24).
+EVM_STALL_SEC = 60
+
+#: Per EVM chain, since its last hourly summary: passes, failures by kind,
+#: the longest stall, and since when the current one has lasted.
+_evm_health: dict[str, dict[str, Any]] = {}
+
+
+def _evm_pass(chain_id: str, name: str, why: str) -> None:
+    """Count one pass over an EVM chain; `why` is empty when it read.
+
+    A failure is said only once the reading has been failing for
+    `EVM_STALL_SEC`, and then paced like any stuck read. Once an hour, how
+    many passes failed and the longest wait - so the rate stays measured
+    without a line per refusal.
+    """
+    now = time.time()
+    h = _evm_health.setdefault(chain_id, {"since": now, "passes": 0, "kinds": {},
+                                          "longest": 0.0, "stalled_at": None})
+    h["passes"] += 1
+    if why:
+        kind = "HTTP 429" if "429" in why else "timeout" if "timed out" in why else "other"
+        h["kinds"][kind] = h["kinds"].get(kind, 0) + 1
+        if h["stalled_at"] is None:
+            h["stalled_at"] = now
+        if now - h["stalled_at"] >= EVM_STALL_SEC:
+            _report_stuck(chain_id, name, f"{why} (failing for {now - h['stalled_at']:.0f}s)")
+    elif h["stalled_at"] is not None:
+        h["longest"] = max(h["longest"], now - h["stalled_at"])
+        h["stalled_at"] = None
+    if now - h["since"] >= 3600:
+        failed = sum(h["kinds"].values())
+        if failed:
+            stalled = now - h["stalled_at"] if h["stalled_at"] is not None else 0.0
+            longest = max(h["longest"], stalled)
+            kinds = ", ".join(f"{k} x{n}" for k, n in sorted(h["kinds"].items()))
+            log(f"  ~ {name}: {failed} of {h['passes']} reads failed in the last hour "
+                f"({kinds}) - each range was read again later, the longest wait "
+                f"{longest:.0f}s")
+        _evm_health[chain_id] = {"since": now, "passes": 0, "kinds": {}, "longest": 0.0,
+                                 "stalled_at": h["stalled_at"]}
 
 
 def _report_stuck(address: str, name: str, why: str) -> None:
