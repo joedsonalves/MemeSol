@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any
 
-from . import (budget, chain, config, exits, find, gmgn, mimic, mirror,
+from . import (budget, cash, chain, config, exits, find, gmgn, mimic, mirror,
                orders, positions, prices, settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
@@ -460,6 +460,9 @@ def cycle(conn: sqlite3.Connection, force_poll: bool = False) -> None:
         ("net  ", lambda: _outside(conn, s)),
         ("chain", lambda: watch_chain(conn, s) if s.watch_chain else []),
         ("exit ", lambda: run_exits(conn, s)),
+        # Before the copies: a Robinhood buy is paid with Robinhood's cash,
+        # so the floor is topped up first (ADR 006).
+        ("cash ", lambda: cash.rebalance(conn, s)),
         ("copy ", lambda: run_triggers(conn, s)),
         # After the copy stage, so a sell the reader did see is copied as
         # itself first, and only an exit that never came through is followed.

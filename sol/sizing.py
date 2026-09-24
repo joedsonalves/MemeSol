@@ -46,16 +46,29 @@ def realized_to_date(conn: sqlite3.Connection) -> float:
 
 
 def effective_bankroll(conn: sqlite3.Connection, s: Any) -> float:
-    """The bankroll the percentage is measured against.
+    """The bankroll the percentage is measured against - the universal one.
 
-    With compounding on, profit raises it and losses lower it. With compounding
-    off it is the flat starting figure, which keeps every ticket the same size
-    regardless of how the account is doing.
+    With compounding on, profit raises it and losses lower it, on every chain
+    together: the realised P&L of Solana and Robinhood positions alike, less
+    what the bridges kept moving cash between them (ADR 006). With
+    compounding off it is the flat starting figure, which keeps every ticket
+    the same size regardless of how the account is doing.
     """
+    from . import cash
     base = float(s.bankroll_usd)
     if not s.compound:
         return base
-    return max(0.0, base + realized_to_date(conn))
+    return max(0.0, base + realized_to_date(conn) - cash.conversion_fees(conn))
+
+
+def base_stake(conn: sqlite3.Connection, s: Any) -> float:
+    """The stake before anything clips it but the ceiling."""
+    if str(s.stake_mode).strip().lower() == PERCENT:
+        wanted = effective_bankroll(conn, s) * float(s.stake_pct) / 100
+    else:
+        wanted = float(s.ticket_usd)
+    ceiling = float(s.stake_max_usd or 0)
+    return min(wanted, ceiling) if ceiling else wanted
 
 
 def stake_for(conn: sqlite3.Connection, s: Any, target: dict | None = None) -> Stake:
@@ -88,6 +101,15 @@ def stake_for(conn: sqlite3.Connection, s: Any, target: dict | None = None) -> S
     if wanted > free:
         wanted = max(0.0, free)
         limited_by = f"free capital ${free:,.2f}"
+
+    # Money pays only on the chain it is on: an ETH buy is clipped by the
+    # cash on Robinhood, whatever sits on Solana (ADR 006).
+    from . import cash, chains
+    chain_id = (target or {}).get("chain") or chains.DEFAULT
+    on_chain = cash.by_chain(conn, s).get(chain_id, {}).get("cash", 0.0)
+    if wanted > on_chain:
+        wanted = max(0.0, on_chain)
+        limited_by = f"free cash on {chains.get(chain_id).name} ${on_chain:,.2f}"
 
     return Stake(usd=round(wanted, 2), basis=basis, limited_by=limited_by)
 
