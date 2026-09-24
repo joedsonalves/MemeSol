@@ -41,6 +41,7 @@ class Chain:
     price_source: str = ""          # "jupiter" or "dexscreener"
     explorer_tx: str = ""
     explorer_address: str = ""
+    explorer_token: str = ""
 
 
 SOL = Chain(
@@ -56,6 +57,7 @@ SOL = Chain(
     price_source="jupiter",
     explorer_tx="https://solscan.io/tx/{tx}",
     explorer_address="https://solscan.io/account/{address}",
+    explorer_token="https://solscan.io/token/{address}",
 )
 
 #: Robinhood's Arbitrum L2: chain id 4663, gas in ETH, no token of its own.
@@ -74,6 +76,7 @@ ROBINHOOD = Chain(
     min_trade_setting="MIN_TRADE_ETH", price_source="dexscreener",
     explorer_tx="https://robinhoodchain.blockscout.com/tx/{tx}",
     explorer_address="https://robinhoodchain.blockscout.com/address/{address}",
+    explorer_token="https://robinhoodchain.blockscout.com/token/{address}",
 )
 
 CHAINS: dict[str, Chain] = {c.id: c for c in (SOL, ROBINHOOD)}

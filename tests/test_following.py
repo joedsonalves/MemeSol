@@ -158,3 +158,26 @@ def test_a_refusal_of_one_leg_of_a_swap_is_not_the_other_legs(conn):
 def test_a_transfer_has_no_verdict(conn):
     activity(conn, kind="transferIn", tx="t1")
     assert did(conn, "t1") == ("", "")
+
+
+# --- the page per chain (ADR 006) -----------------------------------------------------
+
+def test_the_page_shows_the_universal_bankroll_and_the_cash_on_each_chain(conn):
+    state = web.state(conn)
+    assert state["capital"]["started_at"] == 1000.0
+    assert {c["id"] for c in state["chains"]} == {"sol", "robinhood"}
+    assert state["capital"]["chains"]["sol"]["cash"] == 1000.0
+    assert state["capital"]["chains"]["robinhood"]["cash"] == 0.0
+
+
+def test_a_robinhood_target_paid_in_eth_is_paid_in_its_own_currency(conn):
+    rh = "0x7e3ba68c49561aae7c23c1d20fef0f1d7615a3ad"
+    wallets.add(conn, rh, label="RH", chain="robinhood")
+    store.insert(conn, "target_activity", {
+        "tx_hash": "0x1", "address": rh, "event_type": "buy", "token_address": "0xabc",
+        "cost_usd": 500.0, "timestamp": store.now(), "seen_at": store.now(),
+        "launchpad": "chain", "quote": "ETH", "chain": "robinhood"})
+    mix = web.currency_mix(conn, rh)
+    assert mix["sol_pct"] == 100.0 and not mix["warn"]
+    assert next(f for f in web.following(conn, wallets.all_targets(conn))
+                if f["address"] == rh)["chain"] == "robinhood"
