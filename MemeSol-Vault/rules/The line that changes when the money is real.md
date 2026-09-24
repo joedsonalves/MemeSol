@@ -73,4 +73,9 @@ off the chain, and anything that left without an order of mine is closed as
 - **The slippage tolerance is 30%.** Paper models the pool's impact; live
   would accept a fill up to 30% off.
 - **Live sells round to whole percents** (the swap takes no fraction).
+- **A swap costs 10 of GMGN's rate budget and the free plan's bucket holds
+  5** (#118). GMGN only says the burst is "roughly floor(capacity / weight)",
+  which is zero. Whether a swap is accepted on the free plan at all is
+  untested - `order quote` has the same weight, needs only the API key, and
+  moves no money: try it once before funding the wallet.
 - The two weeks of paper in the list above have not happened yet.

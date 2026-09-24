@@ -32,15 +32,15 @@ advice derived from Memetic data and he corrected it.
 - Claude starts the processes; Joedson only refreshes the browser tab
 - database `data/memesol.db`, sqlite with WAL, no ORM
 
-## Numbers as of 2026-09-23
+## Numbers as of 2026-09-24
 
 | | |
 |---|---|
-| merged pull requests | **115** |
-| tests | **284 passing**, ~0.9s |
+| merged pull requests | **123** |
+| tests | **300 passing**, ~0.9s |
 | GMGN calls per hour | **~70**, all dashboard reads (holdings, stats); copying asks GMGN only for a new token's safety check |
 | targets | **7 active** — Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 paused until AQUA closes. Four of them quiet on 09-23 |
-| positions taken | **6, paper** — 4 open, 2 closed by following DZ8T out |
+| positions taken | **18, paper** — 4 open; -$130 realised, most of it A2Dn's minute-long flips |
 
 ## Why nothing has traded live
 
