@@ -112,3 +112,4 @@ sell* do not transfer between them — see
 - [[traps/A listing capped at a hundred skipped the oldest]]
 - [[traps/A sell judged before its buy existed]]
 - [[traps/A failed transaction held a place in the window]]
+- [[traps/A dropped connection arrived raw]]
