@@ -11,8 +11,23 @@ from __future__ import annotations
 
 import pytest
 
-from sol import chain, prices
+from sol import chain, config, prices
 from sol.errors import MemeSolError
+
+@pytest.fixture(autouse=True)
+def private_state(monkeypatch, tmp_path):
+    """No test touches the running bot's database or log.
+
+    The shared GMGN cooldown lives in the database, and store.note_cooldown
+    and clear_cooldown open it by themselves - so test_cooldown set and then
+    cleared the live bot's cooldown on every run. A cooldown noted by a test
+    blocked the runner's GMGN calls; one cleared by a test released a real
+    ban early, which the next call extends. And runner.log() wrote tests'
+    lines into data/runner.log: a Robinhood read "stopped at block 9" that
+    no node ever answered. Every test gets its own files instead.
+    """
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "memesol.db")
+    monkeypatch.setattr(config, "LOG_PATH", tmp_path / "runner.log")
 
 
 @pytest.fixture(autouse=True)

@@ -45,3 +45,13 @@ def test_clearing_is_a_separate_intention_from_noting():
 def test_it_never_returns_a_negative():
     store.clear_cooldown()
     assert store.shared_cooldown() >= 0
+
+
+
+def test_no_test_can_reach_the_running_bots_database_or_log():
+    # The cooldown tests above used to set and clear the live bot's cooldown.
+    from sol import config
+    assert config.DB_PATH.parent != config.DATA
+    assert config.LOG_PATH.parent != config.DATA
+    store.note_cooldown(store.now() + 300)
+    assert store.shared_cooldown() > 290                    # in the test's own file
