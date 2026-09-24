@@ -5,22 +5,32 @@ delivery that produced the learning.
 
 ## What this is
 
-A Solana-only copy-trader with one question: **if I follow a wallet that
-actually makes money, does its edge survive the trip to my wallet?** It watches
-one or two hand-picked targets, buys the newest token each of them bought, and
-exits on rules I control — a stop-win that arms a 30% trailing stop, a
-stop-loss, a time-stop, and a sell button that always wins.
+A copy-trader on Solana and Robinhood Chain with one question: **if I follow
+a wallet that actually makes money, does its edge survive the trip to my
+wallet?** It watches a few hand-picked targets, buys the newest token each of
+them bought, and exits on rules I control — a stop-win that arms a 30%
+trailing stop, a stop-loss, a time-stop, and a sell button that always wins.
 
-Bankroll is **$1,000**. Live trading is **off by default** — read
+Bankroll is **$1,000** at the start, one universal bankroll across chains for
+the compounding. Live trading is **off by default** — read
 [[rules/The line that changes when the money is real]] before turning it on.
 
 > Resuming a session? Start at **[[strategy/State of play]]**.
 
 ## Current state (2026-09-24)
 
-- **Seven active targets**, all SOL traders checked on the chain: Target 1,
-  3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn. Hpo7 is paused until its open position
-  closes. See [[measurements/Choosing five more targets]].
+- **Ten active targets.** Seven on Solana, all SOL traders checked on the
+  chain: Target 1, 3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn; Hpo7 is paused, to be
+  removed. See [[measurements/Choosing five more targets]]. Three on
+  **Robinhood Chain** since 2026-09-24: RH 7e3b, RH 50f2, RH 56e9.
+- **MemeSol follows more than one chain**
+  ([[decisions/ADR 006 - MemeSol follows more than one chain]]). Robinhood
+  wallets are read off the chain's own RPC with `eth_getLogs`, priced by
+  DexScreener, and traded through GMGN with ETH. One **universal bankroll**
+  ($936.54 on 09-24) is the compounding base. Each chain spends only its own
+  cash, and Robinhood keeps **30% of the bankroll** as cash: moved from
+  Solana in paper, announced in live, never bridged by this code. A chain
+  can be paused as a whole.
 - **The bot follows; four targets had gone quiet.** Re-read off the chain on
   2026-09-23: 41 of 41 trades made since the 09-22 reader fixes were recorded
   and decided on. Target 1, BjWA, 8xAD and A2Dn had stopped trading; DZ8T is
@@ -28,33 +38,35 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
   [[measurements/Four entries in two days - is the bot following]]. The
   dashboard's **Following** panel shows it per target, and every trade says
   what I did about it.
-- **Eighteen paper positions**, four open; -$130 realised. Since 09-23 the
-  copies land 3–17s behind the target, and a second audit on 09-24 found none
-  of its trades missed in 20 hours. A2Dn and 9s6e turned into minute-long
-  flippers of thin tokens: A2Dn's copies filled 57–277% above its own price.
-  Every buy not copied has its reason on the page ("What I did").
+- **Nineteen paper positions**, four open; -$62 realised (CLONES, a copy of
+  A2Dn, made +$68 in three minutes on 09-24). Since 09-23 the copies land
+  3–17s behind the target, and a second audit on 09-24 found none of its
+  trades missed in 20 hours. A2Dn and 9s6e turned into minute-long flippers
+  of thin tokens: A2Dn's copies filled 57–277% above its own price. Every buy
+  not copied has its reason on the page ("What I did"). Paper exits run 9.1%
+  below the targets' own on average: conservative, not flattering.
 - **Every target runs `proportional`** (all three mirror modes ship; ADR 004).
   The exits are the target's, every exit rule of mine is at 0, and
   `UNSEEN_EXIT_CHECK_MIN` follows a target out of a token it left by a route
   the reader cannot see.
-- The chain is read at `confirmed`, 12.7s sooner than before; prices and
-  token facts come from Jupiter; GMGN is kept for judgement at ~70 calls an
-  hour ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
-- **A trading key is applied (2026-09-23), the wallet is empty**, and live
+- The Solana chain is read at `confirmed`, 12.7s sooner than before; prices
+  and token facts come from Jupiter; GMGN is kept for judgement at ~100
+  calls an hour with eleven targets
+  ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
+- **A trading key is applied (2026-09-23), the wallets are empty**, and live
   needs three locks — [[rules/The line that changes when the money is real]].
-- **Robinhood Chain** is traded by GMGN and paid for in ETH; 74 of its wallets
-  wait in the finder's bank for a second look, and three finalists made
-  $0.7–4.5M in a month
+  Robinhood needs ETH on Robinhood Chain in `0x18cc…c9eb`.
+- 74 more Robinhood wallets wait in the finder's bank for a second look
   ([[measurements/Robinhood Chain - who profits there and what copying it takes]]).
-  MemeSol cannot copy them until it reads an EVM chain.
-- **300 tests across 123 merged pull requests.**
+- **367 tests across 142 merged pull requests.**
 
 ## Current priority
 
-The two numbers that decide everything now exist on paper: copies land 17–58s
-behind the target, and DZ8T's three filled 5–6% above its own price. What limits entries is not the
-bot but the targets - four of seven stopped buying. Next: targets that buy
-(the Find tab), then two weeks of paper before the money line.
+The two numbers that decide everything exist on paper for Solana: copies land
+3–58s behind the target, and fills sit a few percent from its own price.
+Robinhood's paper started on 2026-09-24 and needs the same two weeks. What
+limits entries is not the bot but the targets. Next: two weeks of paper on
+both chains, then the money line.
 
 ## Strategy
 
