@@ -93,6 +93,7 @@ sell* do not transfer between them — see
 - [[decisions/ADR 003 - gmgn-cli is the only door to GMGN]]
 - [[decisions/ADR 004 - Mirroring is a mode, not a rewrite]]
 - [[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]
+- [[decisions/ADR 006 - MemeSol follows more than one chain]]
 
 ## Rules
 
