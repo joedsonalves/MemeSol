@@ -58,6 +58,12 @@ def log(message: str) -> None:
     guarded, and an unprintable line is degraded rather than dropped. A logger
     that can take down a trading bot is worse than no logger.
     """
+    # One entry, one line: Windows' own error texts carry line breaks ("a
+    # ligação estabelecida falhou
+porque o anfitrião...") and split an entry
+    # into lines with no time on them.
+    message = " ".join(str(message).split("
+")).replace("", " ")
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}"
     try:
         print(line, flush=True)
