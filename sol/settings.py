@@ -69,6 +69,18 @@ FIELDS: tuple[Field, ...] = (
           "24 hours. It counts what was spent, not what is still held, so "
           "taking profit does not hand the money back. Checked here, before "
           "any call goes out - never left to GMGN to enforce. 0 = no cap.", "$"),
+    Field("ROBINHOOD_CASH_PCT", "Capital", "float", 30.0, "Robinhood cash floor",
+          "Keep at least this share of the universal bankroll as free cash on "
+          "Robinhood Chain, so its targets' buys can be copied. When it runs "
+          "short, cash moves over from the chain holding the most. In paper "
+          "the move is made, less the bridge fee below; in live it cannot be - "
+          "GMGN swaps inside a chain and does not bridge - so the dashboard "
+          "says how much ETH to bridge and from where. 0 = off.", "%"),
+    Field("BRIDGE_FEE_PCT", "Capital", "float", 0.5, "Bridge fee",
+          "What moving cash between chains costs, as a share of what is moved "
+          "- charged on every paper conversion, so the paper account pays the "
+          "friction a real bridge would. Relay and Across charge well under "
+          "this on a quiet day.", "%"),
 
     # --- entry -----------------------------------------------------------
     Field("MAX_SIGNAL_AGE_SEC", "Entry", "int", 120, "Max signal age",
@@ -193,6 +205,24 @@ FIELDS: tuple[Field, ...] = (
     Field("FIND_MAX_BUYS", "Find", "int", 800, "Max buys",
           "Above this the wallet is trading faster than I can copy; my fills "
           "would never land where its did. 0 = no ceiling."),
+
+    # --- chains (ADR 006) ------------------------------------------------
+    Field("CHAIN_SOL", "Chains", "bool", True, "Solana",
+          "Copy Solana targets. Off = no new entries on Solana; positions "
+          "already open keep following their targets out, the way a paused "
+          "target's do."),
+    Field("CHAIN_ROBINHOOD", "Chains", "bool", True, "Robinhood Chain",
+          "Copy Robinhood Chain targets - paid in ETH, which has to be on "
+          "Robinhood Chain; SOL cannot pay there. Off = no new entries on "
+          "Robinhood; positions already open keep following their targets."),
+    Field("ROBINHOOD_RPC_URL", "Chains", "text", "", "Robinhood RPC",
+          "Empty uses Robinhood's public endpoint, "
+          "https://rpc.mainnet.chain.robinhood.com, which is rate-limited. "
+          "Alchemy and others run production ones."),
+    Field("MIN_TRADE_ETH", "Chains", "float", 0.001, "Min ETH for a trade",
+          "On Robinhood, the smallest ETH or WETH leg that counts as paying "
+          "for a trade. Below it, a token that arrived is an airdrop, not a "
+          "buy - the chain is full of them.", "ETH"),
 
     # --- execution -------------------------------------------------------
     Field("LIVE_TRADING", "Execution", "bool", False, "Live trading",
