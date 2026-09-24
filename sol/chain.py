@@ -651,8 +651,14 @@ def note_read(conn: sqlite3.Connection, wallet: str, note: str = "",
                      (note[:300], wallet))
 
 
+#: The symbols a trade's `quote` carries when it was paid in money rather
+#: than in another token - on every chain (ADR 006).
+CURRENCY_QUOTES = frozenset({"SOL", "USDC", "USDT", "ETH", "USDG"})
+
+
 def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
-           symbol: str = "", quote_prices: dict[str, float] | None = None) -> bool:
+           symbol: str = "", quote_prices: dict[str, float] | None = None,
+           chain: str = "sol") -> bool:
     """Write a chain-read trade in the same shape the GMGN reader uses.
 
     Deliberately the same table and the same column names: the mirror should
@@ -662,8 +668,11 @@ def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
     A token-for-token leg is worth what the other token was worth, priced by
     Jupiter (`quote_prices`); unknown stays 0, which the conviction floor
     reads as too small to copy - never as a reason to buy.
+
+    `sol_price` is the price of the chain's native currency - SOL here, ETH
+    for the EVM reader, which shares this function and passes its `chain`.
     """
-    if trade.quote and trade.quote not in ("SOL", "USDC", "USDT"):
+    if trade.quote and trade.quote not in CURRENCY_QUOTES:
         cost_usd = trade.quote_amount * (quote_prices or {}).get(trade.quote, 0.0)
     else:
         cost_usd = trade.value_usd(sol_price)
@@ -674,12 +683,12 @@ def record(conn: sqlite3.Connection, trade: Trade, sol_price: float,
         "(tx_hash, address, event_type, token_address, symbol, token_amount, "
         " cost_usd, buy_cost_usd, price_usd, gas_usd, launchpad, "
         " balance_before, balance_after, fraction, timestamp, seen_at, handled, "
-        " quote) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'chain', ?, ?, ?, ?, ?, 0, ?)",
+        " quote, chain) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'chain', ?, ?, ?, ?, ?, 0, ?, ?)",
         (trade.signature, trade.wallet, trade.side, trade.mint, symbol,
          trade.amount, round(cost_usd, 6), round(price_usd, 12), round(fee_usd, 6),
          trade.balance_before, trade.balance_after, trade.fraction,
-         trade.timestamp, store.now(), trade.quote))
+         trade.timestamp, store.now(), trade.quote, chain))
     return bool(cursor_.rowcount)
 
 
