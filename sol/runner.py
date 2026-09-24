@@ -25,7 +25,7 @@ import time
 from typing import Any
 
 from . import (budget, cash, chain, chains, config, exits, find, gmgn, mimic, mirror,
-               orders, positions, prices, settings, store, trade, wallets)
+               orders, positions, prices, settings, sizing, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
 #: When each kind of read last happened, per target, in-process. Kept out of
@@ -311,6 +311,21 @@ def _evm_pass(chain_id: str, name: str, why: str) -> None:
                                  "stalled_at": h["stalled_at"]}
 
 
+def banner(conn: sqlite3.Connection, s: Any) -> str:
+    """The line the runner starts with: the mode, and the money it works with.
+
+    It printed the starting bankroll and the fixed-mode ticket - "$1,000,
+    ticket $50" on a day the universal bankroll was $868 and the stake $43.42.
+    The stakes compound on the universal bankroll (ADR 006), so that is the
+    figure it says, next to where it started and the next stake.
+    """
+    live, why = trade.live_allowed(s)
+    mode = "LIVE TRADING" if live else f"paper ({why})"
+    return (f"starting - {mode}, universal bankroll "
+            f"${sizing.effective_bankroll(conn, s):,.2f} (started at "
+            f"${float(s.bankroll_usd):,.0f}), next stake ${sizing.base_stake(conn, s):,.2f}")
+
+
 def _report_stuck(address: str, name: str, why: str) -> None:
     """Say that a wallet's reading stopped, and why - every five minutes.
 
@@ -593,10 +608,7 @@ def main(argv: list[str] | None = None) -> int:
             "at gmgn.ai, then `gmgn-cli config --apply <KEY>`")
         return 2
 
-    s = settings.load(conn)
-    live, why = trade.live_allowed(s)
-    log(f"starting - {'LIVE TRADING' if live else 'paper (' + why + ')'}, "
-        f"bankroll ${s.bankroll_usd:,.0f}, ticket ${s.ticket_usd:,.0f}")
+    log(banner(conn, settings.load(conn)))
 
     if args.once or not args.loop:
         cycle(conn, force_poll=True)

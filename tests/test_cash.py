@@ -58,6 +58,20 @@ def test_the_compounding_is_on_the_universal_bankroll(conn):
     store.insert(conn, "conversions", {"at": 1, "from_chain": "sol", "to_chain": "robinhood",
                                        "usd": 200.0, "fee_usd": 1.0, "status": "done"})
     assert sizing.effective_bankroll(conn, make_settings()) == pytest.approx(1000 + 100 - 1.0)
+
+
+def test_the_runner_starts_by_naming_the_universal_bankroll(conn):
+    # It printed "bankroll $1,000, ticket $50" on a day the universal bankroll
+    # was $868 and the stake $43.42.
+    from sol import runner
+    pid = positions.open_position(conn, token_address="0xabc", symbol="X", qty=10,
+                                  entry_price=5.0, entry_cost_usd=50.0, chain="robinhood")
+    positions.close(conn, pid, price=15.0, proceeds_usd=150.0, reason="target_exited")
+    store.insert(conn, "conversions", {"at": 1, "from_chain": "sol", "to_chain": "robinhood",
+                                       "usd": 200.0, "fee_usd": 1.0, "status": "done"})
+    line = runner.banner(conn, make_settings())
+    assert "universal bankroll $1,099.00 (started at $1,000)" in line
+    assert "next stake $54.95" in line and "ticket" not in line
     assert sizing.stake_for(conn, make_settings()).usd == pytest.approx(1099 * 0.05, abs=0.01)
 
 
