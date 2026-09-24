@@ -16,7 +16,7 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
 
 > Resuming a session? Start at **[[strategy/State of play]]**.
 
-## Current state (2026-09-23)
+## Current state (2026-09-24)
 
 - **Seven active targets**, all SOL traders checked on the chain: Target 1,
   3idd, DZ8T, BjWA, 9s6e, 8xAD, A2Dn. Hpo7 is paused until its open position
@@ -28,10 +28,11 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
   [[measurements/Four entries in two days - is the bot following]]. The
   dashboard's **Following** panel shows it per target, and every trade says
   what I did about it.
-- **Six paper positions**: App and avatar (3idd), AQUA (Hpo7), CX (DZ8T) open;
-  SWBR and ShinyHunters closed at a loss by following DZ8T's own full exits.
-  Copies land 17–58s behind the target; DZ8T's three filled 5–6% above its
-  own price.
+- **Eighteen paper positions**, four open; -$130 realised. Since 09-23 the
+  copies land 3–17s behind the target, and a second audit on 09-24 found none
+  of its trades missed in 20 hours. A2Dn and 9s6e turned into minute-long
+  flippers of thin tokens: A2Dn's copies filled 57–277% above its own price.
+  Every buy not copied has its reason on the page ("What I did").
 - **Every target runs `proportional`** (all three mirror modes ship; ADR 004).
   The exits are the target's, every exit rule of mine is at 0, and
   `UNSEEN_EXIT_CHECK_MIN` follows a target out of a token it left by a route
@@ -41,7 +42,12 @@ Bankroll is **$1,000**. Live trading is **off by default** — read
   hour ([[decisions/ADR 005 - GMGN for judgement, public infrastructure for surveillance]]).
 - **A trading key is applied (2026-09-23), the wallet is empty**, and live
   needs three locks — [[rules/The line that changes when the money is real]].
-- **284 tests across 115 merged pull requests.**
+- **Robinhood Chain** is traded by GMGN and paid for in ETH; 74 of its wallets
+  wait in the finder's bank for a second look, and three finalists made
+  $0.7–4.5M in a month
+  ([[measurements/Robinhood Chain - who profits there and what copying it takes]]).
+  MemeSol cannot copy them until it reads an EVM chain.
+- **300 tests across 123 merged pull requests.**
 
 ## Current priority
 
