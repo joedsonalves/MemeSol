@@ -79,14 +79,15 @@ def _flag(value: Any) -> int | None:
     return None
 
 
-def snapshot_holdings(conn: sqlite3.Connection, address: str, limit: int = 50) -> int:
+def snapshot_holdings(conn: sqlite3.Connection, address: str, limit: int = 50,
+                      chain: str = "") -> int:
     """Read the target's holdings and append one row per token.
 
     The per-token counts the dashboard needs live here: `history_total_buys`,
     `history_total_sells` and the two transfer counters - not `buy_tx_count`,
     which does not exist on this route.
     """
-    payload = gmgn.holdings(address, limit=limit)
+    payload = gmgn.holdings(address, limit=limit, chain=chain)
     at = store.now()
     written = 0
     for item in payload["list"]:
@@ -126,7 +127,7 @@ def snapshot_holdings(conn: sqlite3.Connection, address: str, limit: int = 50) -
 
 
 def snapshot_stats(conn: sqlite3.Connection, address: str,
-                   periods: tuple[str, ...] = PERIODS) -> int:
+                   periods: tuple[str, ...] = PERIODS, chain: str = "") -> int:
     """The target's own profitability - the number that decides whether I keep
     following it.
 
@@ -142,7 +143,7 @@ def snapshot_stats(conn: sqlite3.Connection, address: str,
     at = store.now()
     written = 0
     for period in periods:
-        data = gmgn.stats(address, period=period)
+        data = gmgn.stats(address, period=period, chain=chain)
         pnl_stat = data.get("pnl_stat") or {}
         common = data.get("common") or {}
         store.insert(conn, "target_stats", {
@@ -322,7 +323,7 @@ def backfill_balances(conn: sqlite3.Connection, address: str, limit: int = 200) 
 
 def poll(conn: sqlite3.Connection, address: str, *, do_activity: bool = True,
          do_holdings: bool = True, do_stats: bool = True,
-         periods: tuple[str, ...] = ("7d",)) -> dict:
+         periods: tuple[str, ...] = ("7d",), chain: str = "") -> dict:
     """Read one target. Each part is optional, and each is priced differently.
 
     Ordered by perishability: activity first, because a trigger is worth
@@ -338,8 +339,8 @@ def poll(conn: sqlite3.Connection, address: str, *, do_activity: bool = True,
     if do_activity:
         result["new_activity"] = snapshot_activity(conn, address)
     if do_holdings:
-        result["tokens"] = snapshot_holdings(conn, address)
+        result["tokens"] = snapshot_holdings(conn, address, chain=chain)
         result["balances_filled"] = backfill_balances(conn, address)
     if do_stats:
-        result["stat_periods"] = snapshot_stats(conn, address, periods=periods)
+        result["stat_periods"] = snapshot_stats(conn, address, periods=periods, chain=chain)
     return result

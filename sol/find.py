@@ -591,12 +591,9 @@ def adopt(conn: sqlite3.Connection, address: str, label: str = "",
                           (address.strip(),))
     if not candidate:
         raise MemeSolError("that address is not on the candidate list")
-    if (candidate.get("chain") or config.CHAIN) != config.CHAIN:
-        raise MemeSolError(
-            f"this wallet trades on {candidate['chain']} - MemeSol copies "
-            f"{config.CHAIN} wallets only, so it stays in the bank until "
-            f"copying {candidate['chain']} is built")
-    wallets.add(conn, address,
+    from . import chains
+    chain = chains.get(candidate.get("chain") or config.CHAIN).id   # raises if not copied
+    wallets.add(conn, address, chain=chain,
                 label=label or candidate["name"] or f"Found {address[:4]}",
                 allocation_usd=allocation_usd, mirror_mode=mirror_mode,
                 note=(f"Found by the finder on "

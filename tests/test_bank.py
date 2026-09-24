@@ -90,9 +90,19 @@ def test_the_second_look_reads_a_wallet_on_its_own_chain(conn, monkeypatch):
     assert candidate(conn, EVM)["profiled_at"]
 
 
-def test_a_wallet_from_another_chain_cannot_become_a_target(conn):
+def test_a_robinhood_wallet_becomes_a_target_on_robinhood(conn):
+    # MemeSol copies Robinhood now (ADR 006): the target keeps its chain.
+    from sol import wallets
     find.bank(conn, [measured()], chain="robinhood", period="30d", source="x")
-    with pytest.raises(MemeSolError, match="robinhood"):
+    find.adopt(conn, EVM)
+    target = wallets.get(conn, EVM)
+    assert target["chain"] == "robinhood"
+    assert candidate(conn, EVM)["status"] == "added"
+
+
+def test_a_wallet_from_a_chain_the_bot_does_not_copy_cannot_become_a_target(conn):
+    find.bank(conn, [measured()], chain="base", period="30d", source="x")
+    with pytest.raises(MemeSolError, match="base"):
         find.adopt(conn, EVM)
     assert candidate(conn, EVM)["status"] == "shortlisted"
 
