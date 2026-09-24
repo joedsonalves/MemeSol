@@ -384,10 +384,9 @@ def _unseen_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
     every = float(s.unseen_exit_check_min or 0) * 60
     if not every:
         return []
-    url = s.rpc_url or chain.DEFAULT_RPC
     done: list[str] = []
     for order in _unseen.check(
-            conn, lambda owner, mint: chain.token_balance(url, owner, mint),
+            conn, lambda owner, mint, chain_id: trade.held_on_chain(s, chain_id, owner, mint),
             every, time.time()):
         try:
             sold = trade.sell(conn, order.position_id, s, reason=order.reason,

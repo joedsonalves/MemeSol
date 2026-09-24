@@ -153,7 +153,7 @@ def test_a_live_swap_does_not_wait_for_a_person(monkeypatch):
 
 def test_the_bound_wallet_is_read_once(monkeypatch):
     calls = []
-    monkeypatch.setattr(trade, "_wallet", "")
+    monkeypatch.setattr(trade, "_wallets", {})
     monkeypatch.setattr(gmgn, "wallets_bound",
                         lambda: calls.append(1) or [{"wallet_address": "MyWallet",
                                                       "chain": "sol"}])
@@ -165,7 +165,7 @@ def test_the_bound_wallet_is_read_once(monkeypatch):
 
 def test_the_solana_wallet_is_chosen_not_the_first_one(monkeypatch):
     # The new key came back with an EVM address on eight chains, listed first.
-    monkeypatch.setattr(trade, "_wallet", "")
+    monkeypatch.setattr(trade, "_wallets", {})
     monkeypatch.setattr(gmgn, "wallets_bound", lambda: [
         {"wallet_address": "0x18cc00000000000000000000000000000000c9eb", "chain": "arbitrum"},
         {"wallet_address": "0x18cc00000000000000000000000000000000c9eb", "chain": "base"},
@@ -175,7 +175,7 @@ def test_the_solana_wallet_is_chosen_not_the_first_one(monkeypatch):
 
 def test_no_solana_wallet_means_no_live_trading(monkeypatch):
     from sol.errors import TradingRefused
-    monkeypatch.setattr(trade, "_wallet", "")
+    monkeypatch.setattr(trade, "_wallets", {})
     monkeypatch.setattr(gmgn, "wallets_bound", lambda: [
         {"wallet_address": "0x18cc00000000000000000000000000000000c9eb", "chain": "bsc"}])
     with pytest.raises(TradingRefused):

@@ -223,8 +223,10 @@ class UnseenExits:
                 continue                   # the reader saw it; the mirror will copy it
             self.checked[pid] = now
             try:
+                # Read on the position's own chain (ADR 006).
                 held = float(balance_of(position["source_address"],
-                                        position["token_address"]))
+                                        position["token_address"],
+                                        position.get("chain") or "sol"))
             except MemeSolError:
                 continue                   # no answer is not an empty wallet
             last = _last_held(conn, position)

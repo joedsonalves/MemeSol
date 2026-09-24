@@ -57,14 +57,15 @@ def status_of(payload: dict | None) -> str:
 
 def submitted(conn: sqlite3.Connection, order_id: str, kind: str, token: str, *,
               usd: float = 0.0, percent: int = 0, position_id: int | None = None,
-              reason: str = "", context: dict | None = None) -> None:
-    """Write the order down before waiting on it."""
+              reason: str = "", context: dict | None = None, chain: str = "sol") -> None:
+    """Write the order down before waiting on it - with its chain, since an
+    order's status is asked for on the chain it was placed on."""
     conn.execute(
         "INSERT OR IGNORE INTO orders (order_id, kind, token_address, position_id, "
-        "usd, percent, reason, context, status, submitted_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "usd, percent, reason, context, status, submitted_at, chain) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (order_id, kind, token, position_id, float(usd), int(percent), reason,
-         json.dumps(context or {}), PENDING, store.now()))
+         json.dumps(context or {}), PENDING, store.now(), chain))
 
 
 def get(conn: sqlite3.Connection, order_id: str) -> dict | None:
@@ -131,7 +132,7 @@ def selling(conn: sqlite3.Connection, position_id: int) -> dict | None:
         (position_id, PENDING, UNKNOWN))
 
 
-def wait(order_id: str, seconds: float | None = None) -> dict | None:
+def wait(order_id: str, seconds: float | None = None, chain: str = "") -> dict | None:
     """Poll until the order is final, or return None - never raise for 'not yet'.
 
     A throttled or failed status check is "not yet" too: it says nothing about
@@ -141,7 +142,7 @@ def wait(order_id: str, seconds: float | None = None) -> dict | None:
     deadline = time.time() + (WAIT_SEC if seconds is None else seconds)
     while True:
         try:
-            answer = gmgn.order_get(order_id)
+            answer = gmgn.order_get(order_id, chain=chain)
         except MemeSolError:
             return None
         if status_of(answer) != "wait":
@@ -160,9 +161,9 @@ def due(row: dict) -> bool:
     return not checked or store.now() - int(checked) >= RECHECK_SEC
 
 
-def ask(order_id: str) -> tuple[dict | None, str]:
+def ask(order_id: str, chain: str = "") -> tuple[dict | None, str]:
     """One status check for the runner: (answer, error)."""
     try:
-        return gmgn.order_get(order_id), ""
+        return gmgn.order_get(order_id, chain=chain), ""
     except MemeSolError as exc:
         return None, str(exc)

@@ -32,7 +32,7 @@ def make_settings(**overrides):
 def conn(monkeypatch):
     monkeypatch.setattr(config, "ALLOW_LIVE", True)
     monkeypatch.setattr(config, "GMGN_AUTOMATION", True)
-    monkeypatch.setattr(trade, "_wallet", "MyWallet")
+    monkeypatch.setattr(trade, "_wallets", {"sol": "MyWallet"})
     monkeypatch.setattr(orders, "POLL_SEC", 0)
     monkeypatch.setattr(orders, "WAIT_SEC", 0)
     monkeypatch.setattr(orders.time, "sleep", lambda s: None)
@@ -51,7 +51,7 @@ def answers(monkeypatch, *replies):
     """order get answers in turn; an exception instance is raised instead."""
     queue = list(replies)
 
-    def order_get(order_id):
+    def order_get(order_id, chain=""):
         reply = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(reply, Exception):
             raise reply
@@ -221,7 +221,7 @@ def test_a_stop_gmgn_did_not_create_is_said_out_loud(conn, monkeypatch):
 def test_selling_everything_cancels_the_stop_and_a_partial_sale_does_not(conn, monkeypatch):
     cancelled = []
     monkeypatch.setattr(gmgn, "strategy_cancel",
-                        lambda wallet, order_id: cancelled.append(order_id) or {})
+                        lambda wallet, order_id, chain="": cancelled.append(order_id) or {})
     position_id = live_position(conn)
     store.update(conn, "positions", {"net_order_id": "net-9"}, "id = ?", (position_id,))
     answers(monkeypatch, CONFIRMED_SELL)

@@ -38,10 +38,11 @@ def open_position(conn: sqlite3.Connection, *, token_address: str, symbol: str,
                   source_address: str = "", source_tx_hash: str = "",
                   target_price: float = 0.0, signal_at: int | None = None,
                   paper: bool = True, order_id: str = "",
-                  fees_usd: float = 0.0) -> int:
+                  fees_usd: float = 0.0, chain: str = "sol") -> int:
     """Record a filled buy. Called after the fill, never before."""
     at = store.now()
     position_id = store.insert(conn, "positions", {
+        "chain": chain,
         "token_address": token_address, "symbol": symbol,
         "source_address": source_address, "source_tx_hash": source_tx_hash,
         "target_price": float(target_price or 0), "signal_at": signal_at,
