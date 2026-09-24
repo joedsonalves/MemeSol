@@ -341,8 +341,8 @@ def stats(wallet: str, period: str = "7d") -> dict:
 
 # --- reading a token -----------------------------------------------------
 
-def token_info(address: str) -> dict:
-    payload = run("token", "info", "--chain", config.CHAIN, "--address", address)
+def token_info(address: str, chain: str = "") -> dict:
+    payload = run("token", "info", "--chain", chain or config.CHAIN, "--address", address)
     if isinstance(payload, list):
         payload = payload[0] if payload else {}
     if not isinstance(payload, dict):
@@ -350,8 +350,8 @@ def token_info(address: str) -> dict:
     return payload
 
 
-def token_security(address: str) -> dict:
-    payload = run("token", "security", "--chain", config.CHAIN, "--address", address)
+def token_security(address: str, chain: str = "") -> dict:
+    payload = run("token", "security", "--chain", chain or config.CHAIN, "--address", address)
     if not isinstance(payload, dict):
         raise BadResponse("token security: expected an object")
     return payload

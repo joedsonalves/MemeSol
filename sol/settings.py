@@ -102,6 +102,10 @@ FIELDS: tuple[Field, ...] = (
           "again. 0 = no floor.", "$"),
     Field("MAX_RUG_RATIO", "Entry", "float", 0.5, "Max rug ratio",
           "GMGN's rug ratio ceiling. 0 = do not check."),
+    Field("MAX_TAX_PCT", "Entry", "float", 10.0, "Max token tax",
+          "Refuse an EVM token - Robinhood Chain - whose buy or sell tax is "
+          "above this. A token that keeps 10% of every sale eats a 10% gain "
+          "before it starts; Solana has no such thing. 0 = do not check.", "%"),
     Field("SLIPPAGE_PCT", "Entry", "int", 30, "Slippage",
           "Price tolerance on a swap, 0-100.", "%"),
     Field("ANTI_MEV", "Entry", "bool", True, "Anti-MEV",
