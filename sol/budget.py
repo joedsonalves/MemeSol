@@ -26,8 +26,20 @@ PLANS = {
     "pro": (50.0, 50.0),
 }
 
-#: What each command costs. Unknown routes are charged the highest weight I
-#: have seen rather than the lowest - guessing cheap is what gets you banned.
+#: What each command costs, copied from the weight tables GMGN publishes in
+#: gmgn-cli's own skills - not guessed.
+#:
+#: They were guessed, and guessed cheap exactly where it matters most: a swap
+#: was charged 3 and costs 10, `order get` - polled every few seconds while a
+#: live order confirms - was charged 2 and costs 5, and `token traders` was
+#: not listed at all, so it paid the default 3 for a route that costs 5. A
+#: local bucket that undercharges lets through the very call GMGN refuses,
+#: and GMGN's refusal is a ban. Found on 2026-09-24 the direct way: one
+#: `market trending` and one `token traders` a second apart drew a 429.
+#:
+#: `order strategy` covers create (5), cancel (2) and list (1): charged at
+#: the highest of the three. Unknown routes pay the default, which stays on
+#: the expensive side of what is known.
 WEIGHTS = {
     "portfolio holdings": 2,
     "portfolio info": 2,
@@ -36,10 +48,24 @@ WEIGHTS = {
     "portfolio profits": 3,
     "portfolio token-balance": 2,
     "portfolio created-tokens": 2,
-    "token info": 2,
-    "token security": 2,
-    "order get": 2,
-    "swap": 3,
+    "token info": 1,
+    "token security": 1,
+    "token pool": 1,
+    "token holders": 5,
+    "token traders": 5,
+    "market trending": 3,
+    "market kline": 2,
+    "market trenches": 2,
+    "market signal": 1,
+    "market hot-searches": 3,
+    "market search": 1,
+    "track smartmoney": 1,
+    "track kol": 1,
+    "track follow-wallet": 10,
+    "swap": 10,
+    "order quote": 10,
+    "order get": 5,
+    "order strategy": 5,
     "gas-price": 1,
 }
 DEFAULT_WEIGHT = 3
