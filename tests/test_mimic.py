@@ -400,7 +400,7 @@ def reads(*answers):
     """A chain that answers these balances, in order; an exception is raised."""
     asked = []
 
-    def balance_of(owner, mint):
+    def balance_of(owner, mint, chain_id="sol"):
         answer = answers[min(len(asked), len(answers) - 1)]
         asked.append((owner, mint))
         if isinstance(answer, Exception):

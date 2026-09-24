@@ -22,7 +22,7 @@ import sqlite3
 import time
 from typing import Any
 
-from . import chain, config, gmgn, mimic, orders, positions, prices, store
+from . import chain, chains, config, evm, gmgn, mimic, orders, positions, prices, store
 from .errors import BadResponse, MemeSolError, TradingRefused
 
 
@@ -45,32 +45,47 @@ def live_allowed(s: Any) -> tuple[bool, str]:
     return True, ""
 
 
-#: The wallet bound to the API key, read once per process. It does not change
-#: while the runner runs, and reading it before every trade was one more GMGN
-#: call in the one moment where calls matter most.
-_wallet: str = ""
+#: The wallets bound to the API key, per chain, read once per process. They
+#: do not change while the runner runs, and reading them before every trade
+#: was one more GMGN call in the one moment where calls matter most.
+_wallets: dict[str, str] = {}
 
 
-def trading_wallet() -> str:
-    """The Solana wallet bound to the API key. Live trading has no meaning without it.
+def trading_wallet(chain_id: str = "") -> str:
+    """The wallet bound to the API key on `chain_id`. Live trading has no
+    meaning without it.
 
     The key binds a wallet per chain - the first new key came back with nine,
     one Solana address and one EVM address repeated across eight chains, the
     EVM ones listed first. Taking the first entry would have sent a `0x...`
-    address as `--from` on a Solana swap. Only the entry for this bot's chain
-    is ever used.
+    address as `--from` on a Solana swap. Only the entry for the trade's own
+    chain is ever used.
     """
-    global _wallet
-    if _wallet:
-        return _wallet
+    chain_id = chains.get(chain_id or config.CHAIN).id
+    if _wallets.get(chain_id):
+        return _wallets[chain_id]
     for entry in gmgn.wallets_bound():
-        if str(entry.get("chain") or "").lower() != config.CHAIN:
+        if str(entry.get("chain") or "").lower() != chain_id:
             continue
         address = entry.get("wallet_address") or entry.get("address") or ""
         if address:
-            _wallet = address
+            _wallets[chain_id] = address
             return address
-    raise TradingRefused(f"the API key has no {config.CHAIN} wallet bound to it")
+    raise TradingRefused(f"the API key has no {chain_id} wallet bound to it")
+
+
+def _units(usd: float, chain_id: str) -> int:
+    """Dollars as the chain's native currency in its smallest unit."""
+    ch = chains.get(chain_id)
+    return gmgn.to_units(usd / prices.native_price(ch.id), ch.native_decimals)
+
+
+def held_on_chain(s: Any, chain_id: str, owner: str, token: str) -> float:
+    """What `owner` holds of `token` right now, read off that token's chain."""
+    url = chains.rpc_url(s, chain_id)
+    if chains.get(chain_id).kind == "evm":
+        return evm.token_balance(url, owner, token)
+    return chain.token_balance(url, owner, token)
 
 
 #: GMGN's minimum priority fee and tip on a swap that carries a strategy order.
@@ -129,9 +144,9 @@ def fee_of(usd: float, s: Any) -> float:
     return float(usd) * float(s.fee_pct or 0) / 100
 
 
-def _liquidity(token: str) -> float | None:
+def _liquidity(token: str, chain_id: str = "sol") -> float | None:
     try:
-        return prices.quote(token).liquidity
+        return prices.quote_on(chain_id, token).liquidity
     except MemeSolError:
         return None
 
@@ -163,7 +178,7 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
     try:
         # The feed that will price the exits prices the entry. A token it
         # cannot price is not entered: none of its exits could be measured.
-        quote = prices.quote(trigger.token_address)
+        quote = prices.quote_on(trigger.chain, trigger.token_address)
         price = quote.price
     except MemeSolError as exc:
         store.skip(conn, "no_price", address=trigger.address,
@@ -182,16 +197,16 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
             qty=(ticket - fee) / fill, entry_price=fill, entry_cost_usd=ticket,
             source_address=trigger.address, source_tx_hash=trigger.tx_hash,
             target_price=trigger.target_price, signal_at=trigger.signal_at,
-            paper=True, fees_usd=fee)
+            paper=True, fees_usd=fee, chain=trigger.chain)
 
     try:
-        sol_price = prices.sol_price()
-        wallet = trading_wallet()
+        wallet = trading_wallet(trigger.chain)
         net = _net(s)
         submitted = gmgn.swap_buy(
             wallet, trigger.token_address,
-            lamports=gmgn.to_lamports(ticket / sol_price),
+            lamports=_units(ticket, trigger.chain),
             slippage=int(s.slippage_pct), anti_mev=bool(s.anti_mev),
+            chain=trigger.chain,
             **({"priority_fee": float(s.priority_fee or 0)} | net))
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
@@ -204,13 +219,14 @@ def buy(conn: sqlite3.Connection, trigger: Any, s: Any) -> int | None:
         return None
 
     orders.submitted(conn, order_id, "buy", trigger.token_address, usd=ticket,
+                     chain=trigger.chain,
                      context={"address": trigger.address, "tx_hash": trigger.tx_hash,
                               "symbol": trigger.symbol, "price": price,
                               "target_price": trigger.target_price,
                               "signal_at": trigger.signal_at,
                               "net_order_id": str(submitted.get("strategy_order_id") or ""),
                               "net_wanted": bool(net)})
-    final = orders.wait(order_id)
+    final = orders.wait(order_id, chain=trigger.chain)
     if final is None:
         return None          # still in flight; reconcile() opens it when it lands
     return settle(conn, orders.get(conn, order_id), final)
@@ -228,8 +244,9 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
     if not position or position["state"] == "closed" or usd <= 0:
         return False
 
+    chain_id = position.get("chain") or chains.DEFAULT
     try:
-        quote = prices.quote(position["token_address"])
+        quote = prices.quote_on(chain_id, position["token_address"])
         price = quote.price
     except MemeSolError as exc:
         positions.log(conn, position_id, "failed", 0, f"scale-in: {exc}")
@@ -246,13 +263,12 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         return True
 
     try:
-        sol_price = prices.sol_price()
-        wallet = trading_wallet()
+        wallet = trading_wallet(chain_id)
         submitted = gmgn.swap_buy(
             wallet, position["token_address"],
-            lamports=gmgn.to_lamports(usd / sol_price),
+            lamports=_units(usd, chain_id),
             slippage=int(s.slippage_pct), anti_mev=bool(s.anti_mev),
-            priority_fee=float(s.priority_fee or 0))
+            priority_fee=float(s.priority_fee or 0), chain=chain_id)
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
             raise BadResponse("scale-in returned no order_id")
@@ -262,8 +278,9 @@ def add(conn: sqlite3.Connection, position_id: int, usd: float, s: Any,
         return False
 
     orders.submitted(conn, order_id, "add", position["token_address"], usd=usd,
-                     position_id=position_id, context={"price": price, "detail": detail})
-    final = orders.wait(order_id)
+                     position_id=position_id, context={"price": price, "detail": detail},
+                     chain=chain_id)
+    final = orders.wait(order_id, chain=chain_id)
     if final is None:
         positions.log(conn, position_id, "pending", price,
                       f"scale-in: order {order_id} sent, waiting for confirmation")
@@ -301,10 +318,11 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
         raise TradingRefused("a sell of this position is still waiting for "
                              "confirmation")
 
+    chain_id = position.get("chain") or chains.DEFAULT
     current = price
     if not current:
         try:
-            current = prices.price_of(position["token_address"])
+            current = prices.quote_on(chain_id, position["token_address"]).price
         except MemeSolError:
             current = position["last_price"] or position["entry_price"]
     if not current:
@@ -318,7 +336,8 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
 
     if paper:
         worth = current * qty_sold
-        fill = _slipped(current, impact_pct(worth, _liquidity(position["token_address"]), s),
+        fill = _slipped(current, impact_pct(worth, _liquidity(position["token_address"],
+                                                              chain_id), s),
                         buying=False)
         gross = fill * qty_sold
         fee = fee_of(gross, s)
@@ -330,11 +349,11 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
         return result
 
     try:
-        wallet = trading_wallet()
+        wallet = trading_wallet(chain_id)
         submitted = gmgn.swap_sell(
             wallet, position["token_address"], percent=percent,
             slippage=int(s.slippage_pct), anti_mev=bool(s.anti_mev),
-            priority_fee=float(s.priority_fee or 0))
+            priority_fee=float(s.priority_fee or 0), chain=chain_id)
         order_id = str(submitted.get("order_id") or "")
         if not order_id:
             raise BadResponse("sell returned no order_id")
@@ -344,8 +363,9 @@ def sell(conn: sqlite3.Connection, position_id: int, s: Any, *, reason: str,
 
     orders.submitted(conn, order_id, "sell", position["token_address"],
                      percent=percent, position_id=position_id, reason=reason,
-                     context={"qty_sold": qty_sold, "price": current, "credit": credit})
-    final = orders.wait(order_id)
+                     context={"qty_sold": qty_sold, "price": current, "credit": credit},
+                     chain=chain_id)
+    final = orders.wait(order_id, chain=chain_id)
     if final is None:
         positions.log(conn, position_id, "pending", current,
                       f"{reason}: sell order {order_id} sent, waiting for confirmation")
@@ -368,6 +388,7 @@ def settle(conn: sqlite3.Connection, row: dict, final: dict) -> Any:
         return None
     ctx = orders.context(row)
     order_id, kind = row["order_id"], row["kind"]
+    chain_id = row.get("chain") or chains.DEFAULT
 
     if verdict == "bad":
         why = f"order {order_id} came back {final.get('status')}"
@@ -394,7 +415,7 @@ def settle(conn: sqlite3.Connection, row: dict, final: dict) -> Any:
             source_address=ctx.get("address", ""), source_tx_hash=ctx.get("tx_hash", ""),
             target_price=float(ctx.get("target_price") or 0),
             signal_at=ctx.get("signal_at"), paper=False, order_id=order_id,
-            fees_usd=gas)
+            fees_usd=gas, chain=chain_id)
         mimic.fund(conn, position_id, row["usd"])
         net_id = str(ctx.get("net_order_id") or final.get("strategy_order_id") or "")
         if net_id:
@@ -424,7 +445,7 @@ def settle(conn: sqlite3.Connection, row: dict, final: dict) -> Any:
     proceeds = current * qty_sold
     if amount not in (None, "", 0) and decimals not in (None, ""):
         try:
-            proceeds = float(amount) / (10 ** int(decimals)) * prices.sol_price()
+            proceeds = float(amount) / (10 ** int(decimals)) * prices.native_price(chain_id)
         except MemeSolError:
             pass
     result = positions.close(conn, row["position_id"], price=current,
@@ -449,7 +470,8 @@ def cancel_net(conn: sqlite3.Connection, position: dict) -> None:
     if not net_id:
         return
     try:
-        gmgn.strategy_cancel(trading_wallet(), net_id)
+        chain_id = position.get("chain") or chains.DEFAULT
+        gmgn.strategy_cancel(trading_wallet(chain_id), net_id, chain=chain_id)
         positions.log(conn, position["id"], "net", 0, f"cancelled GMGN safety stop {net_id}")
         store.update(conn, "positions", {"net_order_id": ""}, "id = ?", (position["id"],))
     except MemeSolError as exc:
@@ -473,12 +495,13 @@ def sold_outside(conn: sqlite3.Connection, s: Any) -> list[str]:
     live = [p for p in positions.open_positions(conn) if not p["paper"]]
     if not live:
         return done
-    wallet = trading_wallet()
-    url = s.rpc_url or chain.DEFAULT_RPC
     for position in live:
         if orders.selling(conn, position["id"]):
             continue                       # my own sale is on its way
-        held = chain.token_balance(url, wallet, position["token_address"])
+        # The wallet and the node of the position's own chain (ADR 006).
+        chain_id = position.get("chain") or chains.DEFAULT
+        held = held_on_chain(s, chain_id, trading_wallet(chain_id),
+                             position["token_address"])
         if held >= position["qty"] * OUTSIDE_SHARE:
             continue
         gone = position["qty"] - held
@@ -507,7 +530,7 @@ def reconcile(conn: sqlite3.Connection) -> list[str]:
     for row in orders.open_orders(conn):
         if not orders.due(row):
             continue
-        answer, error = orders.ask(row["order_id"])
+        answer, error = orders.ask(row["order_id"], chain=row.get("chain") or "")
         if answer is not None and orders.status_of(answer) != "wait":
             result = settle(conn, row, answer)
             done.append(f"{row['kind']} order {row['order_id'][:10]} "

@@ -391,27 +391,42 @@ def price_of(address: str) -> float:
 # --- trading -------------------------------------------------------------
 
 def to_lamports(sol: float) -> int:
-    return int(round(sol * 10 ** SOL_DECIMALS))
+    return to_units(sol, SOL_DECIMALS)
+
+
+def to_units(amount: float, decimals: int) -> int:
+    """An amount of a currency in its smallest unit: lamports, wei."""
+    return int(round(amount * 10 ** decimals))
+
+
+#: Where GMGN routes a swap through its protected channels (its swap skill:
+#: sol / bsc / eth). Asked for anywhere else, the flag is an error.
+ANTI_MEV_CHAINS = frozenset({"sol", "bsc", "eth"})
 
 
 def swap_buy(wallet: str, token: str, lamports: int, slippage: int,
              anti_mev: bool = True, priority_fee: float = 0.0,
              condition_orders: str = "", tip_fee: float = 0.0,
-             sell_ratio_type: str = "") -> dict:
-    """Spend SOL on a token. `lamports` is the smallest unit, never SOL."""
+             sell_ratio_type: str = "", chain: str = "") -> dict:
+    """Spend the chain's native currency on a token. `lamports` is its
+    smallest unit - lamports on Solana, wei on an EVM chain - never whole SOL
+    or ETH. The input is the chain's own native token (ADR 006)."""
+    from . import chains
+    ch = chains.get(chain or config.CHAIN)
     # `--yes`: without it the CLI waits at an interactive prompt that a
     # program never answers, and every live buy would hang until it timed out.
     # The CLI accepts it only with GMGN_ALLOW_AUTOMATED_TRADES=1 set by the
     # operator; `trade.live_allowed` checks that before anything gets here.
-    args = ["swap", "--chain", config.CHAIN, "--from", wallet,
-            "--input-token", SOL_MINT, "--output-token", token,
+    args = ["swap", "--chain", ch.id, "--from", wallet,
+            "--input-token", ch.native_token, "--output-token", token,
             "--amount", str(int(lamports)), "--slippage", str(int(slippage)),
             "--yes"]
-    if anti_mev:
+    if anti_mev and ch.id in ANTI_MEV_CHAINS:
         args.append("--anti-mev")
-    if priority_fee:
+    # Priority fee and tip are priced in SOL: Solana-only flags.
+    if priority_fee and ch.id == "sol":
         args += ["--priority-fee", str(priority_fee)]
-    if tip_fee:
+    if tip_fee and ch.id == "sol":
         args += ["--tip-fee", str(tip_fee)]
     if condition_orders:
         args += ["--condition-orders", condition_orders]
@@ -420,32 +435,35 @@ def swap_buy(wallet: str, token: str, lamports: int, slippage: int,
     return run(*args, timeout=120)
 
 
-def strategy_cancel(wallet: str, order_id: str) -> dict:
+def strategy_cancel(wallet: str, order_id: str, chain: str = "") -> dict:
     """Cancel a GMGN-held strategy order - the safety stop of a closed position."""
-    return run("order", "strategy", "cancel", "--chain", config.CHAIN,
+    return run("order", "strategy", "cancel", "--chain", chain or config.CHAIN,
                "--from", wallet, "--order-id", order_id)
 
 
 def swap_sell(wallet: str, token: str, percent: int, slippage: int,
-              anti_mev: bool = True, priority_fee: float = 0.0) -> dict:
-    """Sell a percentage of a held token back into SOL.
+              anti_mev: bool = True, priority_fee: float = 0.0,
+              chain: str = "") -> dict:
+    """Sell a percentage of a held token back into the chain's native currency.
 
     `--percent` is only legal because the input token is not a currency - it
-    must never be used to spend a fraction of SOL.
+    must never be used to spend a fraction of SOL or ETH.
     """
-    args = ["swap", "--chain", config.CHAIN, "--from", wallet,
-            "--input-token", token, "--output-token", SOL_MINT,
+    from . import chains
+    ch = chains.get(chain or config.CHAIN)
+    args = ["swap", "--chain", ch.id, "--from", wallet,
+            "--input-token", token, "--output-token", ch.native_token,
             "--percent", str(int(percent)), "--slippage", str(int(slippage)),
             "--yes"]
-    if anti_mev:
+    if anti_mev and ch.id in ANTI_MEV_CHAINS:
         args.append("--anti-mev")
-    if priority_fee:
+    if priority_fee and ch.id == "sol":
         args += ["--priority-fee", str(priority_fee)]
     return run(*args, timeout=120)
 
 
-def order_get(order_id: str) -> dict:
-    payload = run("order", "get", "--chain", config.CHAIN, "--order-id", order_id)
+def order_get(order_id: str, chain: str = "") -> dict:
+    payload = run("order", "get", "--chain", chain or config.CHAIN, "--order-id", order_id)
     if not isinstance(payload, dict):
         raise BadResponse("order get: expected an object")
     return payload
