@@ -307,6 +307,21 @@ CREATE TABLE IF NOT EXISTS orders (
     detail        TEXT NOT NULL DEFAULT ''
 );
 
+-- Cash moved between chains (ADR 006). In paper the rebalancer makes the
+-- move; in live it cannot - GMGN does not bridge - and a row records what it
+-- asked for. Append-only: a move is history, not a balance.
+CREATE TABLE IF NOT EXISTS conversions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    at          INTEGER NOT NULL,
+    from_chain  TEXT NOT NULL,
+    to_chain    TEXT NOT NULL,
+    usd         REAL NOT NULL DEFAULT 0,      -- what left the source chain
+    fee_usd     REAL NOT NULL DEFAULT 0,      -- what the bridge kept
+    paper       INTEGER NOT NULL DEFAULT 1,
+    status      TEXT NOT NULL DEFAULT 'done', -- done / asked (live: bridge by hand)
+    detail      TEXT NOT NULL DEFAULT ''
+);
+
 -- One row, overwritten: is the runner alive and when did it last complete.
 CREATE TABLE IF NOT EXISTS heartbeat (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
@@ -400,6 +415,12 @@ MIGRATIONS = (
     ("targets", "chain_read_at", "INTEGER"),
     ("targets", "chain_note", "TEXT NOT NULL DEFAULT ''"),
     ("candidates", "chain", "TEXT NOT NULL DEFAULT 'sol'"),
+    # ADR 006: every target, trade, position and order carries its chain.
+    ("targets", "chain", "TEXT NOT NULL DEFAULT 'sol'"),
+    ("targets", "last_block", "INTEGER NOT NULL DEFAULT 0"),
+    ("target_activity", "chain", "TEXT NOT NULL DEFAULT 'sol'"),
+    ("positions", "chain", "TEXT NOT NULL DEFAULT 'sol'"),
+    ("orders", "chain", "TEXT NOT NULL DEFAULT 'sol'"),
 )
 
 
