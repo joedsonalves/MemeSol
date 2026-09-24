@@ -2,10 +2,10 @@
 
 ## What this is
 
-A Solana-only copy-trader. It watches one or two hand-picked profitable
-wallets, buys what they just bought, and exits on rules I control. See
-[`PRD.md`](PRD.md) for the whole product and `MemeSol-Vault/` for everything
-that was decided and why.
+A copy-trader on Solana and, since ADR 006, on Robinhood Chain. It watches a
+few hand-picked profitable wallets, buys what they just bought, and exits on
+rules I control. See [`PRD.md`](PRD.md) for the whole product and
+`MemeSol-Vault/` for everything that was decided and why.
 
 Two siblings came before it: MemeAlpha scores signals, MemeOmega measures
 newborn launches. MemeSol asks neither question — the target wallet is the
@@ -49,7 +49,20 @@ a wrong number on the dashboard.
   dashboard. `0` means "rule off" for every exit threshold.
 - `sol/gmgn.py` — the only place that shells out to `gmgn-cli`. Every failure
   becomes a typed error; an empty result is never silently a zero.
-- `sol/wallets.py` — the tracked targets, their allocation and their mirror mode.
+- `sol/chains.py` — the chain registry: what pays for a trade, what an address
+  looks like, which RPC to read. A chain is data, not a fork of the code, and
+  every target, trade, position and order carries its chain (ADR 006).
+- `sol/chain.py` — the Solana reader: signatures and transactions straight
+  off a public RPC at `confirmed`, one cursor per target.
+- `sol/evm.py` — the EVM reader: `eth_getLogs` for every target at once, then
+  receipts. A trade needs a payment leg; the chain is full of airdrops.
+- `sol/prices.py` — Jupiter on Solana, DexScreener elsewhere. One ruler per
+  trade.
+- `sol/cash.py` and `sol/sizing.py` — one universal bankroll compounds; each
+  chain spends only its own cash. The Robinhood floor is moved in paper and
+  only announced in live: this code never bridges.
+- `sol/wallets.py` — the tracked targets, their chain, allocation and mirror
+  mode.
 - `sol/tracker.py` — polls a target's holdings, activity and stats, and writes
   the snapshot the dashboard reads.
 - `sol/mirror.py` — turns the target's transactions into triggers. Every skipped
@@ -77,6 +90,12 @@ a wrong number on the dashboard.
 from the wrong peak, a zero threshold read as "sell immediately" instead of
 "rule off", a failed swap counted as a position. If one fails, a number
 somewhere is lying.
+
+- **Read the exit code, not the summary.** Nothing is committed on a piped
+  test run: `pytest | tail -1 && git commit` once merged a `main` that could
+  not import the runner (`traps/A test run read through a pipe hid six errors`).
+- **No test touches `data/`.** `conftest.py` gives every test its own
+  database and log; the running bot shares this machine.
 
 ## GMGN
 
