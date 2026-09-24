@@ -11,6 +11,8 @@ from sol.settings import FIELDS, Settings
 
 TOKEN = "AtcYMQbuqYuwxC3nfCm6yFMiYH9SJLJYYpBcE3jjpump"
 
+_REAL_GET = prices._get      # before the offline fixture replaces it
+
 
 def make_settings(**overrides):
     values = {f.key: f.default for f in FIELDS}
@@ -150,3 +152,18 @@ def test_the_dashboard_measures_the_targets_bag_against_the_liquidity(conn):
         "balance_before": 0.0, "balance_after": 10_305_988.0})
     row = positions.mark(conn, positions.get(conn, pid))
     assert web.target_bag_pct(conn, row) == pytest.approx(8.39, abs=0.01)
+
+
+def test_a_price_feed_connection_dropped_mid_answer_is_a_failed_read(monkeypatch):
+    # The same raw RemoteDisconnected that ended a cycle through the chain
+    # reader could come from Jupiter; the pricing stage only guards MemeSolError.
+    import http.client
+    import urllib.request
+
+    def urlopen(request, timeout=0):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    monkeypatch.setattr(prices, "_get", _REAL_GET)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(MemeSolError, match="RemoteDisconnected"):
+        prices.fetch([TOKEN])

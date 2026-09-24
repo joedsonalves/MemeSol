@@ -629,3 +629,52 @@ def test_the_window_still_reads_at_most_its_share(monkeypatch):
     trades, cursor, _, behind = chain.new_trades("rpc", WALLET, since="s0",
                                                  max_transactions=10)
     assert len(trades) == 10 and (cursor, behind) == ("s10", 15)
+
+
+# --- a connection that drops mid-answer ------------------------------------------
+
+def test_a_connection_dropped_mid_answer_is_a_failed_read_not_a_dead_cycle(monkeypatch):
+    # urllib wraps a failure to connect, not a connection that drops while the
+    # answer is read: RemoteDisconnected arrived raw, went past every stage's
+    # guard, and ended the cycle at 22:32 - no exits, no copies that pass.
+    import http.client
+
+    def urlopen(request, timeout=0):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    monkeypatch.setattr(chain, "_post", _REAL_POST)
+    monkeypatch.setattr(chain.urllib.request, "urlopen", urlopen)
+    with pytest.raises(MemeSolError, match="RemoteDisconnected"):
+        chain.signatures("https://rpc.example", WALLET)
+
+
+def test_an_answer_cut_short_is_a_failed_read_too(monkeypatch):
+    import http.client
+
+    class Cut:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, *a):
+            raise http.client.IncompleteRead(b"{", 100)
+
+    monkeypatch.setattr(chain, "_post", _REAL_POST)
+    monkeypatch.setattr(chain.urllib.request, "urlopen", lambda r, timeout=0: Cut())
+    with pytest.raises(MemeSolError, match="IncompleteRead"):
+        chain.signatures("https://rpc.example", WALLET)
+
+
+def test_a_listing_gives_up_long_before_it_can_stall_the_loop(monkeypatch):
+    # 25s per hung listing, four wallets in a row: 100s with no exit and no copy.
+    asked = {}
+
+    def post(url, payload, what, timeout=0):
+        asked["timeout"] = timeout
+        return {"result": []}
+
+    monkeypatch.setattr(chain, "_post", post)
+    chain.signatures("rpc", WALLET)
+    assert asked["timeout"] <= 10
