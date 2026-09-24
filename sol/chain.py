@@ -482,6 +482,30 @@ def unread(url: str, wallet: str, since: str,
     return found, False
 
 
+def _window(ordered: list[dict], reads: int) -> list[dict]:
+    """The next stretch to walk, oldest first: up to `reads` transactions that
+    must be read, and every failed one among and before them.
+
+    A failed transaction changed nothing and is never read, but it took a
+    place in the window all the same. A2Dn's bot fired 164 transactions in one
+    minute, 162 of them failed; ten places a pass drained them in sixteen
+    passes, and the sell it made in the middle of them reached the mirror 137
+    seconds late. Passing a failed transaction costs nothing, so it costs no
+    place.
+    """
+    window: list[dict] = []
+    wanted = 0
+    for row in ordered:
+        if not row.get("signature"):
+            continue
+        if not row.get("err"):
+            if wanted == reads:
+                break
+            wanted += 1
+        window.append(row)
+    return window
+
+
 def new_trades(url: str, wallet: str, since: str = "",
                max_transactions: int = 10,
                min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str, str, int]:
@@ -528,8 +552,8 @@ def new_trades(url: str, wallet: str, since: str = "",
     if not rows:
         return [], since, "", 0
 
-    window = [r for r in ordered[:max_transactions] if r.get("signature")]
-    behind = max(0, len(ordered) - max_transactions)
+    window = _window(ordered, max_transactions)
+    behind = max(0, len(ordered) - len(window))
     read, why = transactions(url, [r["signature"] for r in window
                                    if not r.get("err")])
 

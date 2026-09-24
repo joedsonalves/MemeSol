@@ -600,3 +600,32 @@ def test_a_refused_listing_keeps_the_time_of_the_last_good_read(monkeypatch):
     chain.note_read(conn, WALLET, "RPC getSignaturesForAddress: HTTP 429", read=False)
     target = _target(conn)
     assert target["chain_read_at"] == before and "429" in target["chain_note"]
+
+
+# --- a failed transaction costs no place in the window -----------------------------
+
+def test_a_burst_of_failed_transactions_does_not_hold_a_sell_back(monkeypatch):
+    # A2Dn's bot fired 164 transactions in a minute, 162 of them failed. Ten
+    # places a pass, the sell in the middle of them waited sixteen passes.
+    listed = (["s9"] + [f"f{i}" for i in range(162)] + ["s1", "s0"])   # newest first
+    def signatures(url, wallet, limit=20, until="", before=""):
+        out = []
+        for s in listed:
+            if s == until:
+                break
+            out.append({"signature": s, "err": {"x": 1} if s.startswith("f") else None})
+        return out[:limit]
+    monkeypatch.setattr(chain, "signatures", signatures)
+    read = _reads(monkeypatch)
+    trades, cursor, stuck, behind = chain.new_trades("rpc", WALLET, since="s0")
+    assert read == ["s1", "s9"]                       # the failed ones are never read
+    assert [t.signature for t in trades] == ["s1", "s9"]
+    assert (cursor, behind, stuck) == ("s9", 0, "")
+
+
+def test_the_window_still_reads_at_most_its_share(monkeypatch):
+    listed = [f"s{i}" for i in range(25, 0, -1)] + ["s0"]
+    _feed(monkeypatch, listed)
+    trades, cursor, _, behind = chain.new_trades("rpc", WALLET, since="s0",
+                                                 max_transactions=10)
+    assert len(trades) == 10 and (cursor, behind) == ("s10", 15)
