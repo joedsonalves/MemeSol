@@ -27,7 +27,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import gmgn, mimic, orders, positions, prices, sizing, store, wallets
+from . import chains, gmgn, mimic, orders, positions, prices, sizing, store, wallets
 from .errors import MemeSolError, RateLimited
 
 
@@ -55,6 +55,7 @@ class Trigger:
     ticket_usd: float       # what I will spend
     mode: str
     sized_by: str = ""      # how that number was arrived at
+    chain: str = "sol"      # where it trades, and so where it is bought (ADR 006)
 
 
 def _mark_handled(conn: sqlite3.Connection, event: dict) -> None:
@@ -155,8 +156,61 @@ def _number(value: Any) -> float | None:
         return None
 
 
-def safety_verdict(token_address: str, s: Any,
-                   buyer: str = "") -> tuple[bool, str, str]:
+def _evm_verdict(token_address: str, s: Any, buyer: str,
+                 chain_id: str) -> tuple[bool, str, str]:
+    """The floor before buying on an EVM chain.
+
+    DexScreener gives the name and the liquidity. GMGN's security read gives
+    what an EVM token can do that a Solana one cannot: refuse to be sold, or
+    keep a share of every trade as tax. Its token info names the creator -
+    the house check, as on Solana.
+    """
+    symbol = ""
+    try:
+        known = prices.token_on(chain_id, token_address)
+    except MemeSolError:
+        known = None
+    liquidity = _number((known or {}).get("liquidity"))
+    symbol = str((known or {}).get("symbol") or "")[:40]
+    if s.min_liquidity_usd and liquidity is not None and liquidity < s.min_liquidity_usd:
+        return (False, f"liquidity ${liquidity:,.0f} < ${s.min_liquidity_usd:,.0f}", symbol)
+    try:
+        security = gmgn.token_security(token_address, chain=chain_id)
+        info = gmgn.token_info(token_address, chain=chain_id)
+    except RateLimited:
+        raise
+    except MemeSolError as exc:
+        return False, f"could not read the token: {exc}", symbol
+    symbol = symbol or str(info.get("symbol") or "")[:40]
+    if s.min_liquidity_usd and liquidity is None:
+        # A token minutes old that DexScreener has not indexed yet - exactly
+        # the kind this bot hunts. GMGN's number is the only one there is.
+        liquidity = _number(info.get("liquidity"))
+        if liquidity is None:
+            return False, "liquidity unknown", symbol
+        if liquidity < s.min_liquidity_usd:
+            return (False, f"liquidity ${liquidity:,.0f} < "
+                           f"${s.min_liquidity_usd:,.0f}", symbol)
+    creator = str(((info.get("dev") or {}).get("creator_address")) or "").lower()
+    if buyer and creator == buyer.lower():
+        return (False, "the target created this token - its buy is the house, and "
+                       "mine would be its exit liquidity", symbol)
+    if security.get("is_honeypot") in (True, 1, "1", "true") or             security.get("can_not_sell") in (True, 1, "1", "true"):
+        return False, "honeypot - it cannot be sold", symbol
+    if s.max_tax_pct:
+        for side in ("buy", "sell"):
+            tax = _number(security.get(f"{side}_tax"))
+            # GMGN writes a tax as a fraction ("0.05") or a percent ("5");
+            # anything at or under 1 is read as the fraction.
+            if tax is not None and tax <= 1:
+                tax *= 100
+            if tax is not None and tax > s.max_tax_pct:
+                return False, f"{side} tax {tax:.0f}% > {s.max_tax_pct:g}%", symbol
+    return True, "ok", symbol
+
+
+def safety_verdict(token_address: str, s: Any, buyer: str = "",
+                   chain_id: str = "sol") -> tuple[bool, str, str]:
     """The thin floor before buying. Unknown is never a pass.
 
     Deliberately small: the target wallet is the filter (ADR 001). This exists
@@ -179,8 +233,10 @@ def safety_verdict(token_address: str, s: Any,
     launched eleven tokens and was trading one of them.
 
     Returns the token's symbol as well, because the chain gives a mint and no
-    name.
+    name. An EVM chain has its own floor - see `_evm_verdict`.
     """
+    if chains.get(chain_id).kind == "evm":
+        return _evm_verdict(token_address, s, buyer, chain_id)
     symbol = ""
     liquidity: float | None = None
     try:
@@ -346,6 +402,14 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
                 _refuse(conn, event, "add_not_copied", why)
             continue
 
+        # A paused chain takes no new entries; what is open on it keeps
+        # following its target out, as a paused target's positions do.
+        chain_id = target.get("chain") or chains.DEFAULT
+        if not chains.active(s, chain_id):
+            _refuse(conn, event, "chain_paused",
+                    f"{chains.get(chain_id).name} is paused - no new entries there")
+            continue
+
         age = now - event["timestamp"]
         if s.max_signal_age_sec and age > s.max_signal_age_sec:
             _refuse(conn, event, "too_late",
@@ -407,7 +471,8 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
                 continue          # unhandled: the next cycle looks again
             try:
                 passed, why, symbol = safety_verdict(event["token_address"], s,
-                                                     buyer=event["address"])
+                                                     buyer=event["address"],
+                                                     chain_id=chain_id)
             except RateLimited:
                 # Left unhandled, so the next cycle checks it again - still
                 # inside the age gate if the refusal was brief, `too_late` if
@@ -436,6 +501,7 @@ def plan(conn: sqlite3.Connection, s: Any, *, check_safety: bool = True) -> Plan
             ticket_usd=ticket,
             mode=mode,
             sized_by=stake.basis + (f" ({stake.limited_by})" if stake.limited_by else ""),
+            chain=chain_id,
         )
         triggers.append(trigger)
         opening[(event["address"], event["token_address"])] = trigger
