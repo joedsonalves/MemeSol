@@ -319,7 +319,7 @@ def created_tokens(wallet: str) -> dict:
     return payload
 
 
-def stats(wallet: str, period: str = "7d") -> dict:
+def stats(wallet: str, period: str = "7d", chain: str = "") -> dict:
     """One wallet's trading statistics. One wallet per call - it does not batch.
 
     The CLI accepts `--wallet` repeated and the help says "supports multiple
@@ -327,7 +327,7 @@ def stats(wallet: str, period: str = "7d") -> dict:
     is checked against the question: stats filed under the wrong address would
     be worse than none.
     """
-    payload = run("portfolio", "stats", "--chain", config.CHAIN,
+    payload = run("portfolio", "stats", "--chain", chain or config.CHAIN,
                   "--wallet", wallet, "--period", period)
     if isinstance(payload, list):
         payload = payload[0] if payload else {}

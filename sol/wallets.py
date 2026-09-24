@@ -69,16 +69,21 @@ SEED = (
 _ADDRESS = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 
-def valid_address(address: str) -> bool:
-    return bool(_ADDRESS.match(address.strip()))
+def valid_address(address: str, chain: str = "sol") -> bool:
+    from . import chains
+    return chains.valid_address(chain, address)
 
 
 def add(conn: sqlite3.Connection, address: str, label: str = "",
         allocation_usd: float = 0.0, mirror_mode: str = DEFAULT_MODE,
-        note: str = "") -> None:
-    address = address.strip()
-    if not valid_address(address):
-        raise MemeSolError(f"{address!r} is not a Solana address")
+        note: str = "", chain: str = "sol") -> None:
+    """Follow a wallet on its chain (ADR 006). An EVM address is kept
+    lowercase: nodes return it in either case, and one wallet is one row."""
+    from . import chains
+    chain = chains.get(chain).id
+    if not valid_address(address, chain):
+        raise MemeSolError(f"{address.strip()!r} is not a {chains.get(chain).name} address")
+    address = chains.normalise(chain, address)
     if mirror_mode not in MODES:
         raise MemeSolError(f"unknown mirror mode {mirror_mode!r}")
     if mirror_mode not in SHIPPED_MODES:
@@ -88,12 +93,12 @@ def add(conn: sqlite3.Connection, address: str, label: str = "",
         )
     conn.execute(
         "INSERT INTO targets (address, label, active, allocation_usd, mirror_mode, "
-        "added_at, note) VALUES (?, ?, 1, ?, ?, ?, ?) "
+        "added_at, note, chain) VALUES (?, ?, 1, ?, ?, ?, ?, ?) "
         "ON CONFLICT(address) DO UPDATE SET label = excluded.label, "
         "allocation_usd = excluded.allocation_usd, mirror_mode = excluded.mirror_mode, "
         "note = excluded.note",
         (address, label or address[:6], float(allocation_usd), mirror_mode,
-         store.now(), note),
+         store.now(), note, chain),
     )
 
 

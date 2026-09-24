@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any
 
-from . import (budget, cash, chain, config, exits, find, gmgn, mimic, mirror,
+from . import (budget, cash, chain, chains, config, exits, find, gmgn, mimic, mirror,
                orders, positions, prices, settings, store, trade, wallets)
 from .errors import MemeSolError, RateLimited
 
@@ -190,14 +190,20 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
     second target expensive and a tenth one impossible. One free RPC call per
     wallet, and the SOL price it needs comes from Jupiter, cached for minutes.
     """
-    url = s.rpc_url or chain.DEFAULT_RPC
+    url = chains.rpc_url(s, "sol")
     try:
         price = prices.sol_price(int(s.sol_price_ttl_sec or 300))
     except MemeSolError:
         price = 0.0          # record the trade; the USD gate will see 0 and skip
 
     seen: list[str] = []
-    for target in wallets.watched_targets(conn):
+    watched = wallets.watched_targets(conn)
+    for chain_id in sorted({t.get("chain") or "sol" for t in watched} - {"sol"}):
+        seen += _watch_evm(conn, s, chain_id,
+                           [t for t in watched if (t.get("chain") or "sol") == chain_id])
+    for target in watched:
+        if (target.get("chain") or "sol") != "sol":
+            continue
         try:
             result = chain.watch(conn, url, target["address"], sol_price=price,
                                  min_sol=float(s.min_trade_sol or 0))
@@ -220,6 +226,38 @@ def watch_chain(conn: sqlite3.Connection, s: Any) -> list[str]:
                 log(f"  ~ {name}: catching up, {result['behind']} "
                     f"transaction(s) still to read in order")
     return seen
+
+
+def _watch_evm(conn: sqlite3.Connection, s: Any, chain_id: str,
+               targets: list[dict]) -> list[str]:
+    """Every target on one EVM chain in one pass - two log queries for all
+    of them - through `evm.watch` (ADR 006)."""
+    from . import evm
+    ttl = int(s.sol_price_ttl_sec or 300)
+    try:
+        price = prices.native_price(chain_id, ttl)
+    except MemeSolError:
+        price = 0.0          # recorded; the USD gate sees 0 and does not copy it
+
+    def quote_prices_for(mints):
+        return {m: q.price for m, q in prices.fetch_on(chain_id, mints).items()}
+
+    try:
+        result = evm.watch(conn, chains.rpc_url(s, chain_id), chain_id, targets,
+                           eth_price=price, min_eth=chains.min_trade(s, chain_id),
+                           quote_prices_for=quote_prices_for)
+    except MemeSolError as exc:
+        log(f"  ! {chains.get(chain_id).name} read failed: {exc}")
+        for target in targets:
+            chain.note_read(conn, target["address"], str(exc), read=False)
+        return []
+    if result.get("stuck"):
+        for target in targets:
+            chain.note_read(conn, target["address"], result["stuck"], read=False)
+        _report_stuck(chain_id, chains.get(chain_id).name, result["stuck"])
+    if result.get("new"):
+        return [f"{chains.get(chain_id).name}: {result['new']} trade(s)"]
+    return []
 
 
 def _report_stuck(address: str, name: str, why: str) -> None:
@@ -328,7 +366,7 @@ def poll_targets(conn: sqlite3.Connection, s: Any, force: bool = False) -> list[
         if not any(want.values()):
             continue
         try:
-            result = tracker.poll(conn, address, **want)
+            result = tracker.poll(conn, address, chain=target.get("chain") or "", **want)
         except RateLimited:
             raise
         except MemeSolError as exc:
