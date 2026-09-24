@@ -120,3 +120,4 @@ sell* do not transfer between them — see
 - [[traps/A sell judged before its buy existed]]
 - [[traps/A failed transaction held a place in the window]]
 - [[traps/A dropped connection arrived raw]]
+- [[traps/The tests wrote into the running bot's files]]
