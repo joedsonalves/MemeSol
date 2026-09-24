@@ -167,3 +167,66 @@ def test_a_price_feed_connection_dropped_mid_answer_is_a_failed_read(monkeypatch
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     with pytest.raises(MemeSolError, match="RemoteDisconnected"):
         prices.fetch([TOKEN])
+
+
+# --- other chains are priced by DexScreener (ADR 006) ---------------------------------
+
+RH_TOKEN = "0x39dbed3a000000000000000000000000000000aa"
+RH_WETH = "0x0bd7d308f8e1639fab988df18a8011f41eacad73"
+
+
+def dex(*pairs):
+    return {"pairs": [{"chainId": chain, "baseToken": {"address": base, "symbol": sym},
+                       "priceUsd": str(price), "liquidity": {"usd": liq}, "dexId": "uniswap"}
+                      for chain, base, sym, price, liq in pairs]}
+
+
+def test_the_deepest_pair_on_the_chain_is_the_price(monkeypatch):
+    # A token trades in several pools; the deepest is where a swap would fill.
+    monkeypatch.setattr(prices, "_get", lambda url, timeout=20: dex(
+        ("robinhood", RH_TOKEN, "PONS", 0.60, 50_000),
+        ("robinhood", RH_TOKEN, "PONS", 0.62, 4_480_000),
+        ("base", RH_TOKEN, "PONS", 9.99, 9_000_000)))       # another chain: ignored
+    quote = prices.fetch_on("robinhood", [RH_TOKEN.upper().replace("0X", "0x")])[RH_TOKEN]
+    assert (quote.price, quote.liquidity) == (0.62, 4_480_000)
+
+
+def test_solana_is_still_priced_by_jupiter(monkeypatch):
+    asked = []
+    monkeypatch.setattr(prices, "fetch", lambda mints: asked.extend(mints) or {})
+    prices.fetch_on("sol", [TOKEN])
+    assert asked == [TOKEN]
+
+
+def test_the_price_of_eth_is_wethereum_on_its_own_chain(monkeypatch):
+    prices._natives.clear()
+    monkeypatch.setattr(prices, "_get", lambda url, timeout=20: dex(
+        ("robinhood", RH_WETH, "WETH", 2656.9, 3_000_000)))
+    assert prices.native_price("robinhood") == 2656.9
+
+    def down(url, timeout=20):
+        raise MemeSolError("DexScreener: HTTP 503")
+    monkeypatch.setattr(prices, "_get", down)
+    assert prices.native_price("robinhood", ttl_sec=0) == 2656.9     # stale beats none
+
+
+def test_an_unknown_token_on_another_chain_is_not_a_clean_one(monkeypatch):
+    monkeypatch.setattr(prices, "_get", lambda url, timeout=20: {"pairs": []})
+    with pytest.raises(MemeSolError):
+        prices.token_on("robinhood", RH_TOKEN)
+
+
+def test_a_cycle_prices_each_position_from_its_own_chains_feed(monkeypatch):
+    conn = store.connect(":memory:")
+    sol_id = positions.open_position(conn, token_address=TOKEN, symbol="SOLT", qty=10,
+                                     entry_price=1.0, entry_cost_usd=10.0)
+    rh_id = positions.open_position(conn, token_address=RH_TOKEN, symbol="PONS", qty=10,
+                                    entry_price=0.5, entry_cost_usd=5.0)
+    conn.execute("UPDATE positions SET chain = 'robinhood' WHERE id = ?", (rh_id,))
+    monkeypatch.setattr(prices, "fetch", lambda mints: {
+        m: prices.Quote(mint=m, price=1.1, liquidity=20_000.0) for m in mints})
+    monkeypatch.setattr(prices, "_get", lambda url, timeout=20: dex(
+        ("robinhood", RH_TOKEN, "PONS", 0.55, 4_000_000)))
+    assert runner.price_positions(conn) == 2
+    assert positions.get(conn, sol_id)["last_price"] == 1.1
+    assert positions.get(conn, rh_id)["last_price"] == 0.55

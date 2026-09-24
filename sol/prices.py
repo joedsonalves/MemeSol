@@ -151,6 +151,103 @@ def sol_price(ttl_sec: int = 300) -> float:
     return price
 
 
+# --- other chains (ADR 006) --------------------------------------------------
+
+#: DexScreener prices every chain Jupiter does not - Robinhood Chain among
+#: them, checked 2026-09-24: its memecoins and its tokenized stocks, with the
+#: liquidity of each pair. Thirty tokens per call.
+DEXSCREENER = "https://api.dexscreener.com/latest/dex/tokens/"
+DEX_BATCH = 30
+
+
+def dex_pairs(chain_id: str, tokens: Iterable[str]) -> dict[str, dict]:
+    """The deepest pair on `chain_id` for each token, keyed by lowercase address.
+
+    A token trades in several pools; the one with the most liquidity is the
+    price a swap would actually meet, and the liquidity the fill model needs.
+    """
+    wanted = [t.lower() for t in dict.fromkeys(tokens) if t]
+    best: dict[str, dict] = {}
+    for start in range(0, len(wanted), DEX_BATCH):
+        chunk = wanted[start:start + DEX_BATCH]
+        payload = _get(DEXSCREENER + ",".join(chunk))
+        for pair in (payload or {}).get("pairs") or []:
+            if not isinstance(pair, dict) or pair.get("chainId") != chain_id:
+                continue
+            base = str((pair.get("baseToken") or {}).get("address") or "").lower()
+            if base not in chunk:
+                continue
+            liquidity = _number((pair.get("liquidity") or {}).get("usd")) or 0.0
+            held = best.get(base)
+            if held is None or liquidity > (_number((held.get("liquidity") or {}).get("usd")) or 0.0):
+                best[base] = pair
+    return best
+
+
+def fetch_on(chain_id: str, mints: Iterable[str]) -> dict[str, Quote]:
+    """Prices from the source the chain is priced by - one ruler per chain."""
+    from . import chains
+    if chains.get(chain_id).price_source == "jupiter":
+        return fetch(mints)
+    found: dict[str, Quote] = {}
+    for address, pair in dex_pairs(chain_id, mints).items():
+        price = _number(pair.get("priceUsd"))
+        if price and price > 0:
+            found[address] = Quote(mint=address, price=price,
+                                   liquidity=_number((pair.get("liquidity") or {}).get("usd")))
+    return found
+
+
+def quote_on(chain_id: str, mint: str) -> Quote:
+    """One token's price on its chain, or raise. Never a zero."""
+    from . import chains
+    key = chains.normalise(chain_id, mint)
+    found = fetch_on(chain_id, [key]).get(key)
+    if not found:
+        raise BadResponse(f"no price for {mint} on {chain_id}")
+    return found
+
+
+def token_on(chain_id: str, mint: str) -> dict:
+    """What the chain's price source knows about a token, in Jupiter's shape
+    where it can: `symbol`, `liquidity` - enough for the safety check. Raises
+    when it knows nothing: an unknown token is not a clean one."""
+    from . import chains
+    if chains.get(chain_id).price_source == "jupiter":
+        return token(mint)
+    pair = dex_pairs(chain_id, [mint]).get(mint.lower())
+    if not pair:
+        raise BadResponse(f"DexScreener does not know {mint} on {chain_id}")
+    return {"id": mint.lower(), "symbol": (pair.get("baseToken") or {}).get("symbol") or "",
+            "liquidity": _number((pair.get("liquidity") or {}).get("usd")),
+            "dex": pair.get("dexId") or ""}
+
+
+#: (price, fetched_at) per chain: the native currency in USD. The readers
+#: see native amounts - SOL, ETH - and every gate is written in dollars.
+_natives: dict[str, tuple[float, float]] = {}
+
+
+def native_price(chain_id: str, ttl_sec: int = 300) -> float:
+    """The chain's native currency in USD, cached. Stale beats none."""
+    from . import chains
+    ch = chains.get(chain_id)
+    if ch.id == "sol":
+        return sol_price(ttl_sec)
+    price, fetched = _natives.get(ch.id, (0.0, 0.0))
+    if price and (time.time() - fetched) < ttl_sec:
+        return price
+    wrapped = next((a for a, sym in ch.currencies.items() if sym == "W" + ch.native), "")
+    try:
+        price = quote_on(ch.id, wrapped).price
+    except MemeSolError:
+        if price:
+            return price
+        raise
+    _natives[ch.id] = (price, time.time())
+    return price
+
+
 def confirmed(last: float, price: float, suspect: float) -> bool:
     """Act on this price now, or hold it for one tick?
 

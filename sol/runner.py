@@ -89,10 +89,19 @@ def price_positions(conn: sqlite3.Connection, s: Any = None,
     open_ = positions.open_positions(conn)
     if not open_:
         return 0
-    quotes = prices.fetch(p["token_address"] for p in open_)
+    # One call per chain, each from the source that chain is priced by: the
+    # feed that prices a position's exit must be the one that priced its entry.
+    by_chain: dict[str, list[dict]] = {}
+    for position in open_:
+        by_chain.setdefault(position.get("chain") or "sol", []).append(position)
+    quotes: dict[tuple[str, str], Any] = {}
+    for chain_id, group in by_chain.items():
+        for mint, found in prices.fetch_on(
+                chain_id, (p["token_address"] for p in group)).items():
+            quotes[(chain_id, mint)] = found
     priced = 0
     for position in open_:
-        quote = quotes.get(position["token_address"])
+        quote = quotes.get((position.get("chain") or "sol", position["token_address"]))
         if quote is None:
             continue
         if not prices.confirmed(position["last_price"] or 0, quote.price,
