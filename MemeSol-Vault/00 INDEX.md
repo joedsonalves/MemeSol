@@ -83,8 +83,8 @@ sell* do not transfer between them — see
 - [[measurements/Four entries in two days - is the bot following]] — 41 of 41
   trades seen since the 09-22 fixes; four targets had gone quiet
 - [[measurements/Robinhood Chain - who profits there and what copying it takes]]
-  — ETH pays gas, GMGN trades it, three finalists at $0.7-4.5M a month; not
-  copyable until MemeSol reads an EVM chain
+  — ETH pays gas, GMGN trades it, three finalists at $0.7-4.5M a month, now
+  copied in paper; spam airdrops reach them hourly and are not trades
 
 ## Decisions
 

@@ -8,8 +8,11 @@ date: 2026-09-24
 Joedson thinks MemeSol is missing opportunities by not trading Robinhood, and
 asked for three profitable targets there and whether he would need a token
 other than SOL. The answer to the second question is yes: **ETH, on Robinhood
-Chain.** The first is below. MemeSol cannot copy any of them yet — it is
-Solana-only from the chain reader up.
+Chain.** The first is below. When this was measured MemeSol could not copy
+any of them: it was Solana-only from the chain reader up. **Since 2026-09-24
+it copies them in paper**
+([[../decisions/ADR 006 - MemeSol follows more than one chain]]); the last
+section says what the first hour of reading showed.
 
 ## What the chain is
 
@@ -85,7 +88,9 @@ share four such trades; worth watching.
 
 MemeSol is Solana from the bottom up: the reader parses SOL balance changes,
 prices come from Jupiter (Solana only), addresses are validated as base58,
-every GMGN call carries `--chain sol`. Copying a Robinhood wallet needs:
+every GMGN call carries `--chain sol`. Copying a Robinhood wallet needs the
+five things below. **Built on 2026-09-24, #124–#132:** 2, 3 and 4. **Still
+open:** 1, the ETH, and 5, which started that day.
 
 1. **ETH on Robinhood Chain** in `0x18cc…c9eb`, for gas and for the buys.
    SOL cannot pay for anything there.
@@ -98,6 +103,46 @@ every GMGN call carries `--chain sol`. Copying a Robinhood wallet needs:
    robinhood).
 5. **Two weeks of paper there too.** The copy lag, the entry gap and the
    friction are chain-specific; nothing measured on Solana transfers.
+
+## The first hour of reading (2026-09-24)
+
+The three picks were added at 11:17 as **RH 7e3b, RH 50f2 and RH 56e9**, all
+`proportional`, and read from the public node on every cycle (~10s): one
+block number and two `eth_getLogs` per pass, for the three together.
+
+**No trade in the first 33 minutes, and nothing missed.** Re-read
+independently over blocks 71,419,305–71,439,304: nine transfer logs touched
+the three wallets, and none was a trade.
+
+| when | wallet | what arrived | why it is not a trade |
+|---|---|---|---|
+| 10:55 | RH 56e9 | five tokens from one contract, in one transaction | nothing paid |
+| 11:00 | RH 56e9 | $0.17 of USDG, in a multicall of 188 transfers | money alone, dust |
+| 11:11 | RH 56e9 | token `0xbf38…` | airdrop: 59 recipients, the same amount each |
+| 11:13 | RH 50f2 | token `0xbf38…` | the same airdrop, another batch of 59 |
+| 11:15 | RH 50f2 | token `0xbf38…` | again |
+
+The `0xbf38…` batches came from one sender calling the token contract
+itself. **Spam airdrops reach these wallets several times an hour**, since a
+known winner is on every airdropper's list. A reader that took "a token
+arrived" for a buy would have bought spam three times in fifteen minutes. The
+rule that a trade needs a payment leg (ADR 006) is what kept them out.
+
+**The node forgets fast.** `eth_getBalance` at a block 10–14 minutes old
+answered "historical state … not available". The exact native leg of a trade
+therefore exists only while the reader is within minutes of the head. After
+a longer outage the reader falls back to the WETH estimate, as designed.
+
+**The public node throttles.** It answered 429 to `eth_getLogs` twice in the
+runner's first ten minutes (11:24 and 11:26), the second right after large
+queries of my own. A 429 leaves every cursor where it was, so the next pass
+reads the same range again ten seconds later. That is a delay, not a loss.
+Worth watching if it grows.
+
+**The first conversion, in paper.** At 11:17:53 Robinhood had $0 of cash
+against a floor of $260.90 (30% of $870). $262.21 moved from Solana and
+$1.31 (0.5%) went to the modelled bridge, which left a universal bankroll
+of $868.34.
 
 ## Related
 
