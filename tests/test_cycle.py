@@ -104,7 +104,6 @@ def test_an_error_text_with_line_breaks_is_logged_as_one_line(tmp_path, monkeypa
     # Windows' socket errors come with line breaks in them, in Portuguese.
     monkeypatch.setattr(runner.config, "LOG_PATH", tmp_path / "runner.log")
     runner.log("! chain read failed: <urlopen error [WinError 10060] a ligação "
-               "falhou
-porque o anfitrião ligado não respondeu>")
+               "falhou\r\nporque o anfitrião ligado não respondeu>")
     lines = (tmp_path / "runner.log").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1 and "porque o anfitrião" in lines[0]
