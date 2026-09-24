@@ -20,8 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import (budget, config, exits, find, gmgn, mimic, mirror, orders, positions,
-               settings, sizing, store, tags, trade, verify, wallets)
+from . import (budget, cash, chains, config, exits, find, gmgn, mimic, mirror, orders,
+               positions, settings, sizing, store, tags, trade, verify, wallets)
 from .errors import MemeSolError
 
 _lock = threading.Lock()
@@ -201,8 +201,10 @@ def currency_mix(conn: sqlite3.Connection, address: str, days: int = 7) -> dict:
     volume = {"sol": 0.0, "stable": 0.0, "token": 0.0}
     trades: set[str] = set()
     for row in rows:
-        kind = ("sol" if row["quote"] == "SOL"
-                else "stable" if row["quote"] in ("USDC", "USDT") else "token")
+        # The chain's own currency - SOL, or ETH on Robinhood - counts as the
+        # "paid in" share; a stable is a stable on either chain (ADR 006).
+        kind = ("sol" if row["quote"] in ("SOL", "ETH")
+                else "stable" if row["quote"] in ("USDC", "USDT", "USDG") else "token")
         volume[kind] += float(row["cost_usd"] or 0)
         trades.add(row["tx_hash"])
     total = sum(volume.values())
@@ -285,6 +287,7 @@ def following(conn: sqlite3.Connection, targets: list[dict]) -> list[dict]:
                   "AND state IN ('open', 'trailing')", (address,))["n"]
         out.append({
             "address": address,
+            "chain": target.get("chain") or chains.DEFAULT,
             "label": target.get("label") or address[:6],
             "active": bool(target.get("active")),
             "mode": target.get("mirror_mode") or "",
@@ -353,7 +356,13 @@ def state(conn: sqlite3.Connection) -> dict:
             source=source.get("label") or (row["source_address"] or "")[:6],
             paused=bool(source) and not source.get("active", 1))
     return {
-        "capital": positions.capital(conn, float(s.bankroll_usd)),
+        # The universal bankroll and the book per chain (ADR 006).
+        "capital": {**cash.positions_capital(conn, s),
+                    "started_at": float(s.bankroll_usd)},
+        "chains": [{"id": c.id, "name": c.name, "native": c.native,
+                    "active": chains.active(s, c.id), "explorer_token": c.explorer_token,
+                    "explorer_address": c.explorer_address}
+                   for c in chains.CHAINS.values()],
         "live": live,
         "mode_reason": why,
         "targets": [target_view(conn, t) for t in all_targets],
@@ -368,7 +377,8 @@ def state(conn: sqlite3.Connection) -> dict:
         "warnings": exits.warnings(s, all_targets) + [
             f"A live {o['kind']} order ({o['order_id']}) never got a final answer from "
             f"GMGN. Check the wallet on gmgn.ai: if it went through, the position "
-            f"is not in this book." for o in orders.unresolved(conn)],
+            f"is not in this book." for o in orders.unresolved(conn)]
+            + [w for w in [cash.live_warning(conn, s)] if w],
         "settings": s.as_dict(),
         "fields": settings.describe(),
         "groups": list(settings.GROUPS),
@@ -380,6 +390,7 @@ def state(conn: sqlite3.Connection) -> dict:
                                                   rank_by=s.find_rank_by)],
             "rank_by": s.find_rank_by,
             "chain": config.CHAIN,
+            "copied_chains": list(chains.CHAINS),
             "moonshot_x": float(s.find_moonshot_x or 10),
             "profile": find.profile_state(conn),
             "rejected": find.rejected(conn),
@@ -644,13 +655,23 @@ const short = (a) => a ? a.slice(0, 4) + "…" + a.slice(-4) : "-";
 // Every token gets the same two doors wherever it appears: its chart on GMGN,
 // and its contract on Solscan. The title carries the full address, so a
 // hover is enough to check which of two same-named tokens this one is.
-function tokenLinks(mint) {
+// Each chain has its own GMGN page and its own explorer (ADR 006).
+function chainOf(id) {
+  return (S.chains || []).find(c => c.id === (id || "sol")) || { id: "sol", name: "Solana",
+    native: "SOL", explorer_token: "https://solscan.io/token/{address}" };
+}
+function chainTag(id) {
+  return (id && id !== "sol") ? '<span class="tag">' + esc(chainOf(id).name) + '</span>' : '';
+}
+function tokenLinks(mint, chain) {
   if (!mint) return "";
+  const c = chainOf(chain);
   const m = encodeURIComponent(mint);
-  return '<a class="tlink" href="https://gmgn.ai/sol/token/' + m + '" target="_blank" '
+  return '<a class="tlink" href="https://gmgn.ai/' + c.id + '/token/' + m + '" target="_blank" '
       + 'rel="noopener noreferrer" title="Chart on GMGN">chart \u2197</a>'
-    + '<a class="tlink" href="https://solscan.io/token/' + m + '" target="_blank" '
-      + 'rel="noopener noreferrer" title="Contract ' + esc(mint) + ' on Solscan">contract \u2197</a>';
+    + '<a class="tlink" href="' + esc(c.explorer_token.replace("{address}", m)) + '" target="_blank" '
+      + 'rel="noopener noreferrer" title="Contract ' + esc(mint) + ' on ' + esc(c.name)
+      + '\'s explorer">contract \u2197</a>';
 }
 
 // Every setting and control gets one of these. 26 fields with their help text
@@ -727,7 +748,9 @@ function renderCapital() {
 
   const deployedPct = c.bankroll ? Math.min(100, c.deployed / c.bankroll * 100) : 0;
   $("capital").innerHTML = [
-    ['Bankroll', usd(c.bankroll, 0), ''],
+    ['Universal bankroll', usd(c.bankroll, 0),
+     '<div class="dim" style="font-size:11px">started at ' + usd(c.started_at || 0, 0)
+       + ' \u00b7 the base of the compounding</div>'],
     ['Deployed', usd(c.deployed), '<div class="bar"><i style="width:' + deployedPct + '%"></i></div>'],
     ['Free', usd(c.free), ''],
     ['Open value', usd(c.open_value), ''],
@@ -736,7 +759,18 @@ function renderCapital() {
     ['Fees paid', usd(c.fees_total || 0), '<div class="dim" style="font-size:11px">already inside the P&amp;L</div>'],
     ['Spent 24h', usd(c.spent_24h), ''],
     ['Open', c.open_count, ''],
-  ].map(([k, v, extra]) =>
+  ].concat(
+    // Money pays only on the chain it is on: one card per chain, with the
+    // floor the rebalancer keeps on Robinhood (ADR 006).
+    Object.entries(c.chains || {}).map(([id, b]) => {
+      const floor = id === "robinhood" && c.floor_pct ? c.bankroll * c.floor_pct / 100 : 0;
+      return ['Cash on ' + chainOf(id).name,
+        '<span class="' + (floor && b.cash < floor ? 'warn' : '') + '">' + usd(b.cash) + '</span>',
+        '<div class="dim" style="font-size:11px">' + usd(b.deployed) + ' deployed'
+          + (floor ? ' · floor ' + usd(floor, 0) + ' (' + c.floor_pct + '%)' : '')
+          + (chainOf(id).active === false ? ' · paused' : '') + '</div>'];
+    })
+  ).map(([k, v, extra]) =>
     '<div class="card"><div class="k">' + k + '</div><div class="v">' + v + '</div>' + extra + '</div>'
   ).join("");
 }
@@ -813,7 +847,7 @@ function renderPositions() {
       : '';
     return '<tr>'
       + '<td><b>' + esc(p.symbol || short(p.token_address)) + '</b>'
-        + tokenLinks(p.token_address)
+        + tokenLinks(p.token_address, p.chain) + chainTag(p.chain)
         + (armed ? '<span class="tag armed">trailing</span>' : '')
         + (p.paper ? '<span class="tag">paper</span>' : '')
         + (p.bag_note ? '<span class="tag warn" title="' + esc(p.bag_note) + '">'
@@ -876,7 +910,7 @@ function renderFollowing() {
       ? f.refused.map(r => esc(r.reason) + ' <b>' + r.n + '</b>').join(' · ')
       : '<span class="dim">-</span>';
     return '<tr>'
-      + '<td><b title="' + esc(f.mode) + '">' + esc(f.label) + '</b>'
+      + '<td><b title="' + esc(f.mode) + '">' + esc(f.label) + '</b>' + chainTag(f.chain)
         + (f.active ? '' : '<span class="tag warn">paused</span>') + '</td>'
       + '<td>' + chain + '</td>'
       + '<td>' + last + '</td>'
@@ -937,7 +971,7 @@ function renderTargets() {
       ['SOL left', st.native_balance ? Number(st.native_balance).toFixed(1) : '-'],
       ['Holding now', usd(tot.value, 0)],
       ['Unrealized', '<span class="' + sign(tot.unrealized) + '">' + usd(tot.unrealized, 0) + '</span>'],
-      ['Paid in SOL', paidIn(t.currency)],
+      ['Paid in ' + chainOf(t.chain).native, paidIn(t.currency)],
     ].map(([k, v]) => '<div class="card"><div class="k">' + k + '</div><div class="v">'
         + v + '</div></div>').join("");
 
@@ -947,7 +981,7 @@ function renderTargets() {
           .map(h => '<th>' + h + '</th>').join("")
       + '</tr></thead><tbody>' + t.holdings.map(h => '<tr>'
         + '<td><b>' + esc(h.symbol || short(h.token_address)) + '</b>'
-          + tokenLinks(h.token_address)
+          + tokenLinks(h.token_address, t.chain)
           + (h.is_honeypot === 1 ? '<span class="tag down">honeypot</span>' : '')
           + (h.launchpad ? '<span class="tag">' + esc(h.launchpad) + '</span>' : '') + '</td>'
         + '<td>' + qty(h.balance) + '</td>'
@@ -966,7 +1000,7 @@ function renderTargets() {
     const flow = '<div id="flow-' + t.address + '">' + flowInner(t.address) + '</div>';
 
     return '<div class="card" style="margin-bottom:16px">'
-      + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>'
+      + '<div class="row"><b>' + esc(t.label || short(t.address)) + '</b>' + chainTag(t.chain)
       + sealFor(t.verification, t.address)
       + '<span class="dim">' + esc(t.address) + '</span>'
       + info((t.modes || []).map(m => m.toUpperCase() + ' \u2014 '
@@ -1042,7 +1076,7 @@ function flowInner(address) {
       + '<td class="dim">' + ago(a.timestamp) + ' ago</td>'
       + '<td class="' + (a.event_type === 'buy' ? 'up' : a.event_type === 'sell' ? 'down' : 'dim')
         + '">' + esc(a.event_type) + '</td>'
-      + '<td>' + esc(a.symbol || short(a.token_address)) + tokenLinks(a.token_address) + '</td>'
+      + '<td>' + esc(a.symbol || short(a.token_address)) + tokenLinks(a.token_address, a.chain) + '</td>'
       + '<td>' + qty(a.token_amount) + '</td>'
       + '<td>' + usd(a.cost_usd, 0) + '</td>'
       + '<td>' + (a.price_usd ? Number(a.price_usd).toPrecision(4) : '-') + '</td>'
@@ -1189,7 +1223,11 @@ function targetForm() {
       + 'by the global limits.'
     + '</div>'
     + '<div class="row" style="margin-top:8px">'
-    + '<input id="new-address" type="text" placeholder="Solana address" '
+    + '<select id="new-chain" style="font:inherit;padding:6px 8px;border-radius:6px;'
+      + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
+      + (S.chains || [{ id: "sol", name: "Solana" }]).map(c => '<option value="' + c.id + '">'
+          + esc(c.name) + '</option>').join("") + '</select>'
+    + '<input id="new-address" type="text" placeholder="wallet address" '
       + 'style="flex:2;min-width:240px;font:inherit;padding:6px 8px;border-radius:6px;'
       + 'border:1px solid var(--line);background:var(--bg);color:var(--text)">'
     + '<input id="new-label" type="text" placeholder="label" '
@@ -1207,6 +1245,7 @@ async function addTarget() {
       address: $("new-address").value.trim(),
       label: $("new-label").value.trim(),
       allocation_usd: Number($("new-alloc").value || 0),
+      chain: $("new-chain").value,
     });
     toast("Target added"); load();
   } catch (e) { toast(e.message); }
@@ -1539,7 +1578,11 @@ function renderFind() {
           const running = v && v.status === "running";
           // A wallet from a chain this bot does not copy yet: banked for a
           // second look, never adopted or audited as if it were a Solana one.
-          const foreign = (w.chain || f.chain) !== f.chain;
+          // Banked from a chain the bot does not copy: never adopted. The
+          // audit through the claude CLI reads Solana only, so it is offered
+          // for Solana wallets alone.
+          const foreign = !(f.copied_chains || [f.chain]).includes(w.chain || f.chain);
+          const solana = (w.chain || f.chain) === "sol";
           return '<tr>'
             + '<td><b>' + short(w.address) + '</b>' + sealFor(v, w.address)
               + (w.status === 'added' ? '<span class="tag">tracked</span>' : '')
@@ -1570,6 +1613,7 @@ function renderFind() {
             + '<td class="dim">' + w.trades_seen + 'x</td>'
             + '<td class="row" style="justify-content:flex-end">'
               + (foreign ? '<span class="dim" style="font-size:11px">bank only</span>'
+                 : !solana ? ''
                  : running
                   ? '<span class="dim"><span class="spin"></span>auditing\u2026</span>'
                     + '<button class="ghost" title="An audit takes a minute or two. '
@@ -1648,7 +1692,9 @@ function renderSkips() {
       + '</tr></thead><tbody>' + S.skips.map(s => '<tr>'
         + '<td class="dim">' + ago(s.at) + ' ago</td>'
         + '<td class="warn">' + esc(s.reason) + '</td>'
-        + '<td>' + esc(s.symbol || short(s.token_address)) + tokenLinks(s.token_address) + '</td>'
+        + '<td>' + esc(s.symbol || short(s.token_address))
+          + tokenLinks(s.token_address, ((S.targets || []).find(t => t.address === s.address) || {}).chain)
+          + '</td>'
         + '<td class="dim">' + esc(s.detail) + '</td></tr>').join("")
       + '</tbody></table></div>'
     : '<div class="empty">Nothing refused yet. This table is the record of what my rules cost me.</div>';
@@ -1660,7 +1706,8 @@ function renderClosed() {
       + ['Token', 'Reason', 'Cost', 'Proceeds', 'Fees', 'P&L', 'Held', 'Closed']
           .map(h => '<th>' + h + '</th>').join("")
       + '</tr></thead><tbody>' + S.closed.map(p => '<tr>'
-        + '<td>' + esc(p.symbol || short(p.token_address)) + tokenLinks(p.token_address)
+        + '<td>' + esc(p.symbol || short(p.token_address)) + tokenLinks(p.token_address, p.chain)
+          + chainTag(p.chain)
           + (p.paper ? '<span class="tag">paper</span>' : '') + '</td>'
         + '<td>' + esc(p.exit_reason) + '</td>'
         + '<td>' + usd(p.initial_cost_usd || 0) + '</td>'
@@ -1759,7 +1806,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/api/targets/add":
                     wallets.add(conn, payload.get("address", ""),
                                 label=payload.get("label", ""),
-                                allocation_usd=float(payload.get("allocation_usd") or 0))
+                                allocation_usd=float(payload.get("allocation_usd") or 0),
+                                chain=payload.get("chain") or chains.DEFAULT)
                     self._json({"ok": True})
                 elif path == "/api/find/sweep":
                     if _sweeping:
