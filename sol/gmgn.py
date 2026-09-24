@@ -201,7 +201,7 @@ def is_configured() -> bool:
 # --- reading a target ----------------------------------------------------
 
 def holdings(wallet: str, limit: int = 50, cursor: str = "",
-             include_closed: bool = True) -> dict:
+             include_closed: bool = True, chain: str = "") -> dict:
     """What the wallet holds, with quantities and per-token trade counts.
 
     The response key is `list`, not `holdings` - and in activity it is
@@ -214,7 +214,9 @@ def holdings(wallet: str, limit: int = 50, cursor: str = "",
     represented. Without them, the only positions with no fractions are exactly
     the ones that were sold - which is the data proportional mirroring is for.
     """
-    args = ["portfolio", "holdings", "--chain", config.CHAIN, "--wallet", wallet,
+    # `chain`: a wallet in the finder's bank can trade on another chain
+    # than the one this bot copies, and it is profiled on its own.
+    args = ["portfolio", "holdings", "--chain", chain or config.CHAIN, "--wallet", wallet,
             "--limit", str(limit), "--order-by", "last_active_timestamp",
             "--direction", "desc",
             "--hide-closed", "false" if include_closed else "true"]

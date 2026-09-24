@@ -379,6 +379,7 @@ def state(conn: sqlite3.Connection) -> dict:
                           for c in find.shortlist(conn, limit=150,
                                                   rank_by=s.find_rank_by)],
             "rank_by": s.find_rank_by,
+            "chain": config.CHAIN,
             "moonshot_x": float(s.find_moonshot_x or 10),
             "profile": find.profile_state(conn),
             "rejected": find.rejected(conn),
@@ -1536,9 +1537,16 @@ function renderFind() {
         + '</tr></thead><tbody>' + rows.map(w => {
           const v = w.verification;
           const running = v && v.status === "running";
+          // A wallet from a chain this bot does not copy yet: banked for a
+          // second look, never adopted or audited as if it were a Solana one.
+          const foreign = (w.chain || f.chain) !== f.chain;
           return '<tr>'
             + '<td><b>' + short(w.address) + '</b>' + sealFor(v, w.address)
               + (w.status === 'added' ? '<span class="tag">tracked</span>' : '')
+              + (foreign ? '<span class="tag warn" title="Kept in the bank for a '
+                  + 'second look. The finder profiles it on its own chain; the bot '
+                  + 'copies ' + esc(f.chain) + ' wallets only.">' + esc(w.chain)
+                  + '</span>' : '')
               + '<div class="dim">'
               + (w.name ? 'nickname \u201c' + esc(w.name) + '\u201d \u00b7 ' : '')
               + 'found via ' + esc(w.source) + '</div></td>'
@@ -1561,7 +1569,8 @@ function renderFind() {
               + '</td>'
             + '<td class="dim">' + w.trades_seen + 'x</td>'
             + '<td class="row" style="justify-content:flex-end">'
-              + (running
+              + (foreign ? '<span class="dim" style="font-size:11px">bank only</span>'
+                 : running
                   ? '<span class="dim"><span class="spin"></span>auditing\u2026</span>'
                     + '<button class="ghost" title="An audit takes a minute or two. '
                     + 'If it has been longer its process is gone - this starts a '
@@ -1572,7 +1581,7 @@ function renderFind() {
                     + '</button>')
               + '<a class="ghost btn" href="' + esc(w.gmgn_url) + '" target="_blank" '
                 + 'rel="noopener noreferrer">GMGN \u2197</a>'
-              + (w.status === 'added' ? ''
+              + (w.status === 'added' || foreign ? ''
                   : '<button onclick="adopt(&quot;' + w.address + '&quot;)">add as target</button>')
               + '<button class="ghost" onclick="dismissWallet(&quot;' + w.address
                 + '&quot;)">dismiss</button>'

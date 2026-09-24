@@ -225,6 +225,9 @@ CREATE INDEX IF NOT EXISTS idx_verifications_addr
 -- answer if the answers are still here.
 CREATE TABLE IF NOT EXISTS candidates (
     address         TEXT PRIMARY KEY,
+    -- which chain it trades on: the finder screens and the runner copies
+    -- only this bot's chain; a wallet from another one waits in the bank
+    chain           TEXT NOT NULL DEFAULT 'sol',
     source          TEXT NOT NULL DEFAULT '',   -- smartmoney / kol
     tags            TEXT NOT NULL DEFAULT '',
     name            TEXT NOT NULL DEFAULT '',
@@ -396,6 +399,7 @@ MIGRATIONS = (
     ("positions", "net_order_id", "TEXT NOT NULL DEFAULT ''"),
     ("targets", "chain_read_at", "INTEGER"),
     ("targets", "chain_note", "TEXT NOT NULL DEFAULT ''"),
+    ("candidates", "chain", "TEXT NOT NULL DEFAULT 'sol'"),
 )
 
 
