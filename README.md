@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-16a34a?style=flat-square)](#no-dependencies-on-purpose)
-[![Tests](https://img.shields.io/badge/tests-66%20passing-16a34a?style=flat-square&logo=pytest&logoColor=white)](tests/)
+[![Tests](https://img.shields.io/badge/tests-367%20passing-16a34a?style=flat-square&logo=pytest&logoColor=white)](tests/)
 [![Build step](https://img.shields.io/badge/build%20step-none-16a34a?style=flat-square)](#quick-start)
 
 [![Chain](https://img.shields.io/badge/chain-Solana-14F195?style=flat-square&logo=solana&logoColor=white)](#what-it-does)
@@ -23,9 +23,9 @@
 [![Bankroll](https://img.shields.io/badge/bankroll-%241%2C000-f59e0b?style=flat-square)](#the-money)
 [![Money](https://img.shields.io/badge/money-paper%20by%20default-f59e0b?style=flat-square)](#it-does-not-spend-anything-yet)
 [![Trailing](https://img.shields.io/badge/trailing%20stop-30%25%20from%20peak-ec4899?style=flat-square)](#the-exits)
-[![Settings](https://img.shields.io/badge/live%20settings-21-0ea5e9?style=flat-square)](sol/settings.py)
-[![Code](https://img.shields.io/badge/code-3.4k%20lines-64748b?style=flat-square)](sol/)
-[![Vault](https://img.shields.io/badge/vault-9%20notes-7c3aed?style=flat-square&logo=obsidian&logoColor=white)](MemeSol-Vault/)
+[![Settings](https://img.shields.io/badge/live%20settings-59-0ea5e9?style=flat-square)](sol/settings.py)
+[![Code](https://img.shields.io/badge/code-10k%20lines-64748b?style=flat-square)](sol/)
+[![Vault](https://img.shields.io/badge/vault-38%20notes-7c3aed?style=flat-square&logo=obsidian&logoColor=white)](MemeSol-Vault/)
 [![Status](https://img.shields.io/badge/status-phase%205%20%C2%B7%20discovery-ec4899?style=flat-square)](PRD.md#8-phases)
 [![Audit](https://img.shields.io/badge/wallet%20audit-Claude-a855f7?style=flat-square)](sol/verify.py)
 
@@ -225,7 +225,7 @@ key in this process and eventually into a log line.
 ```
 sol/config.py      paths and environment, read once
 sol/store.py       sqlite3, no ORM - snapshots append, positions update
-sol/settings.py    the 21 live settings; 0 means the rule is off
+sol/settings.py    the 59 live settings; 0 means the rule is off
 sol/budget.py      the local rate bucket, so I pace myself
 sol/gmgn.py        the only module that shells out to gmgn-cli
 sol/wallets.py     the targets, their allocation and their mirror mode
@@ -241,14 +241,14 @@ sol/runner.py      the cycle
 sol/web.py         the dashboard
 ```
 
-The reasoning lives in [`MemeSol-Vault/`](MemeSol-Vault/) — four ADRs, two
+The reasoning lives in [`MemeSol-Vault/`](MemeSol-Vault/) — six ADRs, four
 rules, and the traps that already cost something. Read
 [`PRD.md`](PRD.md) for the whole product.
 
 ## Testing
 
 ```bash
-pytest -q        # 66 passing
+pytest -q        # 367 passing
 ```
 
 Every test encodes a real mistake: a trailing stop measured from entry instead
